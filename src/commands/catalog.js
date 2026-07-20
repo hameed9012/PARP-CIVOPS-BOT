@@ -41,11 +41,40 @@ module.exports = {
             .addStringOption((o) => o.setName('emoji').setDescription('Category emoji (default 📋)')))
         .addSubcommand((sc) =>
           sc.setName('category-remove').setDescription('Remove an empty contract category')
-            .addStringOption((o) => o.setName('name').setDescription('Category name').setRequired(true).setAutocomplete(true)))),
+            .addStringOption((o) => o.setName('name').setDescription('Category name').setRequired(true).setAutocomplete(true))))
+    .addSubcommandGroup((g) =>
+      g.setName('shop').setDescription('Shop catalog')
+        .addSubcommand((sc) =>
+          sc.setName('add').setDescription('Add a shop item')
+            .addStringOption((o) => o.setName('name').setDescription('Item name').setRequired(true))
+            .addNumberOption((o) => o.setName('price').setDescription('Price in dollars').setRequired(true).setMinValue(0.01))
+            .addStringOption((o) => o.setName('type').setDescription('Item type').setRequired(true)
+              .addChoices(
+                { name: 'Ad Slot', value: 'ad_slot' },
+                { name: 'Spotlight', value: 'spotlight' },
+                { name: 'Custom Event', value: 'custom_event' },
+                { name: 'Role', value: 'role' },
+                { name: 'Robux Giveaway', value: 'robux_giveaway' },
+                { name: 'Other', value: 'other' }
+              ))
+            .addStringOption((o) => o.setName('requires-fulfillment').setDescription('Does HiCom deliver manually? (default yes)')
+              .addChoices({ name: 'Yes', value: 'yes' }, { name: 'No', value: 'no' }))
+            .addStringOption((o) => o.setName('description').setDescription('What the item is')))
+        .addSubcommand((sc) =>
+          sc.setName('remove').setDescription('Remove a shop item')
+            .addStringOption((o) => o.setName('name').setDescription('Item name').setRequired(true).setAutocomplete(true)))
+        .addSubcommand((sc) => sc.setName('list').setDescription('List all shop items including inactive'))),
 
   async autocomplete(interaction) {
     const focusedOption = interaction.options.getFocused(true);
     const focused = (focusedOption.value || '').toLowerCase();
+    if (interaction.options.getSubcommandGroup() === 'shop' && focusedOption.name === 'name') {
+      const { rows } = await pool.query('SELECT name FROM shop_items WHERE is_active = TRUE ORDER BY name LIMIT 25');
+      return interaction.respond(
+        rows.filter((r) => r.name.toLowerCase().includes(focused)).slice(0, 25)
+          .map((r) => ({ name: r.name, value: r.name }))
+      );
+    }
     if (['category', 'name'].includes(focusedOption.name)) {
       const cats = await getCategories();
       return interaction.respond(
@@ -77,8 +106,63 @@ module.exports = {
       if (sub === 'category-add') return categoryAdd(interaction);
       if (sub === 'category-remove') return categoryRemove(interaction);
     }
+    if (group === 'shop') {
+      if (sub === 'add') return shopAdd(interaction);
+      if (sub === 'remove') return shopRemove(interaction);
+      if (sub === 'list') return shopList(interaction);
+    }
   },
 };
+
+async function shopAdd(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name').trim();
+  const price = interaction.options.getNumber('price');
+  const type = interaction.options.getString('type');
+  const requiresFulfillment = (interaction.options.getString('requires-fulfillment') || 'yes') === 'yes';
+  const description = interaction.options.getString('description') || null;
+
+  const { rows: [existing] } = await pool.query(
+    'SELECT id FROM shop_items WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [name]
+  );
+  if (existing) return interaction.reply({ content: `An active shop item named **${name}** already exists.`, ephemeral: true });
+
+  await pool.query(
+    'INSERT INTO shop_items (name, description, price, type, requires_fulfillment) VALUES ($1, $2, $3, $4, $5)',
+    [name, description, price, type, requiresFulfillment]
+  );
+  await interaction.reply({
+    content: `Shop item **${name}** added at ${money(price)}${requiresFulfillment ? ' (manual fulfillment by HiCom)' : ' (auto-delivered)'}.`,
+    ephemeral: true,
+  });
+}
+
+async function shopRemove(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name');
+  const { rows: [item] } = await pool.query(
+    'SELECT * FROM shop_items WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [name]
+  );
+  if (!item) return interaction.reply({ content: `No active shop item named **${name}** found.`, ephemeral: true });
+  await pool.query('UPDATE shop_items SET is_active = FALSE WHERE id = $1', [item.id]);
+  await interaction.reply({ content: `Shop item **${item.name}** removed from the catalog. Purchase history is retained.`, ephemeral: true });
+}
+
+async function shopList(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const { rows } = await pool.query('SELECT * FROM shop_items ORDER BY is_active DESC, price');
+  if (rows.length === 0) return interaction.reply({ content: 'No shop items exist yet.', ephemeral: true });
+  const pages = chunk(rows, 8).map((group) =>
+    infoEmbed().setTitle('Shop Catalog (Management View)').setDescription(
+      group.map((i) =>
+        `${i.is_active ? '🟢' : '⚫'} **${i.name}** — ${money(i.price)} · ${i.type} · ${i.requires_fulfillment ? 'manual fulfillment' : 'auto'}${i.description ? `\n${i.description}` : ''}`
+      ).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
 
 async function contractAdd(interaction) {
   if (!(await requireTier(interaction, 'hicom'))) return;
