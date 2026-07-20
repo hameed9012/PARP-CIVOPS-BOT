@@ -23,17 +23,21 @@ module.exports = {
   async execute(interaction) {
     const [action, ...args] = interaction.customId.split(':');
 
+    // Acknowledge within Discord's 3-second window before touching the DB —
+    // the first query can be slow while the Neon database wakes from idle.
     if (action === 'cboard_cat') {
       if (!isHelper(interaction.member)) {
         return interaction.reply({ content: 'The contract board is available to CivOps organization members and staff.', flags: MessageFlags.Ephemeral });
       }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const page = await buildBrowsePage(args[0], 0);
-      return interaction.reply({ ...page, flags: MessageFlags.Ephemeral });
+      return interaction.editReply(page);
     }
 
     if (action === 'cbrowse') {
+      await interaction.deferUpdate();
       const page = await buildBrowsePage(args[0], Number(args[1]));
-      return interaction.update(page);
+      return interaction.editReply(page);
     }
 
     if (action === 'cclaim') {
@@ -50,25 +54,27 @@ async function claim(interaction, contractId, categoryId, index) {
     });
   }
 
+  // Acknowledge now — the claim flow runs several queries, DMs, and a board
+  // refresh, which can exceed the 3-second interaction window.
+  await interaction.deferUpdate();
+  const fail = (content) => interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+
   const org = await findOrgForMember(interaction.member);
   if (!org) {
-    return interaction.reply({
-      content: 'You are not registered as leadership of any organization. Contact HiCom if this is a mistake.',
-      flags: MessageFlags.Ephemeral,
-    });
+    return fail('You are not registered as leadership of any organization. Contact HiCom if this is a mistake.');
   }
 
   const contract = await getContract(contractId);
   if (!contract || ['approved', 'removed'].includes(contract.status)) {
-    return interaction.reply({ content: 'This contract is no longer available.', flags: MessageFlags.Ephemeral });
+    return fail('This contract is no longer available.');
   }
 
   const claims = await getActiveClaims(contractId);
   if (claims.some((c) => c.org_id === org.id)) {
-    return interaction.reply({ content: `**${org.name}** has already claimed this contract.`, flags: MessageFlags.Ephemeral });
+    return fail(`**${org.name}** has already claimed this contract.`);
   }
   if (claims.length >= contract.max_claims) {
-    return interaction.reply({ content: 'This contract has reached its claim limit.', flags: MessageFlags.Ephemeral });
+    return fail('This contract has reached its claim limit.');
   }
 
   await pool.query(
@@ -95,7 +101,7 @@ async function claim(interaction, contractId, categoryId, index) {
 
   // Refresh the browse the user is looking at so the claim shows immediately.
   const page = await buildBrowsePage(categoryId, index);
-  await interaction.update(page);
+  await interaction.editReply(page);
   await interaction.followUp({
     content: `**${org.name}** has claimed **${label}**. Submit completion with \`/contract complete\` when the work is done.`,
     flags: MessageFlags.Ephemeral,

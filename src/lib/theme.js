@@ -31,4 +31,25 @@ function money(value) {
   return '$' + n.toLocaleString('en-US', opts);
 }
 
-module.exports = { COLORS, infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money };
+/** Status → colored dot badge, used everywhere a status is listed. */
+const STATUS_BADGES = {
+  pending: '🟡',
+  approved: '🟢',
+  accepted: '🟢',
+  rejected: '🔴',
+  open: '🟢',
+  claimed: '🟠',
+  submitted: '🟡',
+  partially_claimed: '🟠',
+  fully_claimed: '🟠',
+  removed: '⚫',
+  active: '🟢',
+  closed: '⚫',
+  fulfilled: '🟢',
+};
+const badge = (status) => STATUS_BADGES[status] || '⚪';
+
+/** Thin divider line for embed descriptions. */
+const DIVIDER = '─'.repeat(28);
+
+module.exports = { COLORS, infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money, badge, DIVIDER };

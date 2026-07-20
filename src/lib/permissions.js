@@ -54,7 +54,8 @@ async function requireTier(interaction, tier) {
     content: `This command requires ${labels[tier]} permissions.`,
     ephemeral: true,
   };
-  if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+  if (interaction.deferred && !interaction.replied) await interaction.editReply(payload);
+  else if (interaction.replied) await interaction.followUp(payload);
   else await interaction.reply(payload);
   return false;
 }

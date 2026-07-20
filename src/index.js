@@ -25,11 +25,37 @@ if (fs.existsSync(interactionsDir)) {
   }
 }
 
+// Commands whose primary reply is public; everything else defers ephemerally.
+const PUBLIC_COMMANDS = new Set(['leaderboard']);
+
+/**
+ * Acknowledge a slash command immediately, then route the command's own
+ * reply calls to the deferred message. Discord only allows 3 seconds to
+ * acknowledge, and our first DB query can take longer than that when the
+ * Neon database is waking from idle — deferring up front makes the timing
+ * safe for every command without each one handling it individually.
+ */
+async function deferAndAdapt(interaction, ephemeral) {
+  await interaction.deferReply(ephemeral ? { flags: MessageFlags.Ephemeral } : undefined);
+  let initialConsumed = false;
+  interaction.reply = (options) => {
+    if (typeof options === 'string') options = { content: options };
+    if (!initialConsumed) {
+      initialConsumed = true;
+      return interaction.editReply(options);
+    }
+    return interaction.followUp(options);
+  };
+  interaction.deferReply = async () => {}; // already deferred
+}
+
 client.on('interactionCreate', async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
       const command = client.commands.get(interaction.commandName);
-      if (command) await command.execute(interaction);
+      if (!command) return;
+      await deferAndAdapt(interaction, !PUBLIC_COMMANDS.has(interaction.commandName));
+      await command.execute(interaction);
       return;
     }
     if (interaction.isAutocomplete()) {
@@ -52,7 +78,8 @@ client.on('interactionCreate', async (interaction) => {
       flags: MessageFlags.Ephemeral,
     };
     try {
-      if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+      if (interaction.deferred && !interaction.replied) await interaction.editReply(payload);
+      else if (interaction.replied) await interaction.followUp(payload);
       else if (interaction.isRepliable()) await interaction.reply(payload);
     } catch (_) { /* interaction expired */ }
   }

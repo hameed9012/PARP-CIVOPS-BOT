@@ -14,11 +14,15 @@ async function paginate(interaction, pages, opts = {}) {
   const withPageFooter = (embed, i) =>
     embed.setFooter({ text: `CivOps — Civilian Operations • Page ${i + 1}/${pages.length}` });
 
+  // Send into the deferred reply when one exists, otherwise reply fresh.
+  const send = (payload) => {
+    if (interaction.deferred && !interaction.replied) return interaction.editReply(payload);
+    if (interaction.replied) return interaction.followUp(payload);
+    return interaction.reply({ ...payload, fetchReply: true });
+  };
+
   if (pages.length === 1) {
-    const payload = { embeds: [pages[0]], ephemeral };
-    return interaction.deferred || interaction.replied
-      ? interaction.followUp(payload)
-      : interaction.reply(payload);
+    return send({ embeds: [pages[0]], ephemeral });
   }
 
   let index = 0;
@@ -28,10 +32,11 @@ async function paginate(interaction, pages, opts = {}) {
       new ButtonBuilder().setCustomId('page_next').setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(index === pages.length - 1)
     );
 
-  const payload = { embeds: [withPageFooter(pages[index], index)], components: [row()], ephemeral };
-  const message = interaction.deferred || interaction.replied
-    ? await interaction.followUp(payload)
-    : await interaction.reply({ ...payload, fetchReply: true });
+  const message = await send({
+    embeds: [withPageFooter(pages[index], index)],
+    components: [row()],
+    ephemeral,
+  });
 
   const collector = message.createMessageComponentCollector({
     componentType: ComponentType.Button,

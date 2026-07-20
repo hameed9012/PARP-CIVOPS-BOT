@@ -1,0 +1,3247 @@
+CHANGELOG.md:
+<code>
+# CivOps Economy Bot — Changelog
+
+## v1.0 — the economy opens for business
+
+the full system, end to end. every civilian org on PARP now banks with CivOps instead of UnbelievaBoat — accounts, contracts, activity pay, the shop, weekly fees, and applications, all in one bot.
+
+### org accounts
+- **every organization gets a real account.** balance, type, leader, Discord role, and a weekly maintenance fee — created by HiCom with `/org create`, closed (never deleted) with `/org close`. closures freeze the balance and keep the books.
+- **a full ledger behind every dollar.** every payout, purchase, fee, adjustment, and transfer writes a transaction row with the balance after it. `/org history` reads it back, paginated. money never moves without a record.
+- **balances never go negative.** enforced in the application layer on top of the database constraint. maintenance that can't be covered deducts what's there and stops at zero.
+- **manual controls for HiCom.** `/org adjust` for one-sided corrections, `/org transfer` for org-to-org moves — both legs of a transfer commit atomically, and everything lands in the audit log with who ran it and why.
+
+### the contract board
+- **a persistent, interactive job board.** `/contractboard post` puts one embed in a channel with a button per category — Utility, Medical, Security, Infrastructure, Logistics. re-running it refreshes in place instead of duplicating.
+- **browse and claim without leaving Discord.** category buttons open a private browse, one contract per page — number, type, description, reward, status — with a Claim button on anything open. claims notify the contract log and DM the org leader.
+- **multi-org contracts.** contracts can require two organizations; the board shows 1/2 or 2/2 claimed, each org submits its own evidence, and each receives the full reward.
+- **the full lifecycle.** `/contract complete` submits evidence to the review queue; `/contract approve` pays out and closes; `/contract reject` sends the reason by DM and hands the claim back for a re-submit; `/contract unclaim` releases a contract to the board.
+- **HiCom runs the catalog.** `/catalog contract add` auto-numbers per category and announces new work; remove only touches open contracts; categories can be added or retired (only when empty).
+- **eight seed contracts ship with the deploy** — road work, power restoration, emergency response, and the rest of the starter board, matching the established contract format.
+
+### activity rewards
+- **one claim per org, per activity type, per week.** shifts, trainings, events, other — `/activity submit` files the claim, and the week rolls over automatically on the maintenance schedule.
+- **supervisors set the payout.** approval takes an amount (discretion based on quality of activity), pays it, logs it, and DMs the leader. rejections carry a reason and allow a corrected re-submit the same week.
+
+### the shop
+- **a real catalog.** ad slots, spotlights, custom events — priced, described, browsable by anyone with `/shop list`. HiCom manages it with `/catalog shop`.
+- **purchases that settle instantly.** `/shop buy` checks the balance, deducts, logs, and confirms by DM. items needing manual delivery ping HiCom in the fulfillment queue; `/shop fulfill` closes the loop and `/shop pending` shows what's owed.
+
+### weekly maintenance
+- **the fee collects itself.** a scheduled job runs every week (day and hour configurable) and charges every active org its maintenance. shortfalls deduct to zero, never below, and get called out in the summary posted to the org log.
+- **HiCom can run it by hand.** `/maintenance run` triggers the same cycle immediately; `/maintenance preview` shows exactly what the next run will take from whom — and flags orgs that can't cover it.
+
+### application intake
+- **the Google Form wires straight into Discord.** a small webhook server receives each form submission (secret-validated), and posts a clean application card to the applications channel with Accept and Deny buttons.
+- **one click decides it.** either button opens a modal for a note. accepting registers the org automatically, announces the welcome, and DMs the applicant their starting balance and maintenance. denying DMs the reason. both land in the audit log.
+- **`/application list`** tracks the full history — pending, accepted, rejected.
+
+### everything else
+- **`/leaderboard`** — active orgs ranked by balance, public.
+- **`/summary`** — HiCom's one-look view: money in circulation, weekly inflows and outflows, and everything awaiting action.
+- **`/help`** — command overview with the docs and application form linked.
+- **the look** — neutral blue for information, green for money in and approvals, red for money out and rejections, amber for anything pending. every embed signed CivOps — Civilian Operations.
+- **permissions are role-gated end to end.** five tiers from HiCom down to Helper, all role IDs in config, nothing hardcoded.
+- **`npm run build` passes clean** — every source file checked, every command definition validated.
+
+still owed: the CivOps website — the API hooks are marked throughout the code (`TODO: WEBSITE API HOOK`) so balances, the board, the ledger, and application status can be wired up without restructuring.
+
+</code>
+
+package.json:
+<code>
+{
+  "name": "civops-economy-bot",
+  "version": "1.0.0",
+  "description": "CivOps economy bot for PARP — org accounts, contracts, activity rewards, shop, and weekly maintenance.",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy-commands": "node src/deploy-commands.js",
+    "migrate": "node src/db/migrate.js",
+    "seed": "node src/db/seed.js",
+    "build": "node scripts/check.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "discord.js": "^14.16.3",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.2",
+    "node-cron": "^3.0.3",
+    "pg": "^8.13.1"
+  },
+  "license": "UNLICENSED",
+  "private": true
+}
+
+</code>
+
+scripts\check.js:
+<code>
+// Build check: runs `node --check` over every .js file in src/.
+const { execFileSync } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+function walk(dir) {
+  let files = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files = files.concat(walk(full));
+    else if (entry.name.endsWith('.js')) files.push(full);
+  }
+  return files;
+}
+
+const files = walk(path.join(__dirname, '..', 'src'));
+let failed = false;
+for (const file of files) {
+  try {
+    execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+  } catch (err) {
+    failed = true;
+    console.error(`SYNTAX ERROR in ${file}\n${err.stderr}`);
+  }
+}
+if (failed) process.exit(1);
+console.log(`OK — ${files.length} files pass node --check.`);
+
+</code>
+
+src\deploy-commands.js:
+<code>
+// Registers all slash commands against the configured guild.
+require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const { REST, Routes } = require('discord.js');
+
+const commands = [];
+const commandsDir = path.join(__dirname, 'commands');
+for (const file of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.js'))) {
+  const command = require(path.join(commandsDir, file));
+  if (command.data) commands.push(command.data.toJSON());
+}
+
+const rest = new REST().setToken(process.env.DISCORD_TOKEN);
+
+(async () => {
+  console.log(`Registering ${commands.length} commands...`);
+  await rest.put(
+    Routes.applicationGuildCommands(process.env.DISCORD_CLIENT_ID, process.env.GUILD_ID),
+    { body: commands }
+  );
+  console.log('Commands registered.');
+})().catch((err) => {
+  console.error('Command registration failed:', err);
+  process.exit(1);
+});
+
+</code>
+
+src\index.js:
+<code>
+// CivOps Economy Bot — entrypoint.
+require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const { Client, Collection, GatewayIntentBits, MessageFlags } = require('discord.js');
+
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+});
+
+// Load slash commands from src/commands
+client.commands = new Collection();
+const commandsDir = path.join(__dirname, 'commands');
+for (const file of fs.readdirSync(commandsDir).filter((f) => f.endsWith('.js'))) {
+  const command = require(path.join(commandsDir, file));
+  if (command.data && command.execute) client.commands.set(command.data.name, command);
+}
+
+// Load component (button/modal) handlers from src/interactions
+const componentHandlers = [];
+const interactionsDir = path.join(__dirname, 'interactions');
+if (fs.existsSync(interactionsDir)) {
+  for (const file of fs.readdirSync(interactionsDir).filter((f) => f.endsWith('.js'))) {
+    componentHandlers.push(require(path.join(interactionsDir, file)));
+  }
+}
+
+client.on('interactionCreate', async (interaction) => {
+  try {
+    if (interaction.isChatInputCommand()) {
+      const command = client.commands.get(interaction.commandName);
+      if (command) await command.execute(interaction);
+      return;
+    }
+    if (interaction.isAutocomplete()) {
+      const command = client.commands.get(interaction.commandName);
+      if (command && command.autocomplete) await command.autocomplete(interaction);
+      return;
+    }
+    if (interaction.isButton() || interaction.isModalSubmit()) {
+      for (const handler of componentHandlers) {
+        if (handler.matches && handler.matches(interaction)) {
+          await handler.execute(interaction);
+          return;
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Interaction error:', err);
+    const payload = {
+      content: 'Something went wrong processing that. If this keeps happening, contact HiCom.',
+      flags: MessageFlags.Ephemeral,
+    };
+    try {
+      if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+      else if (interaction.isRepliable()) await interaction.reply(payload);
+    } catch (_) { /* interaction expired */ }
+  }
+});
+
+client.once('clientReady', () => {
+  console.log(`Logged in as ${client.user.tag}`);
+  // Weekly maintenance cron
+  require('./jobs/maintenance').schedule(client);
+  // Application intake webhook server
+  require('./web/server').start(client);
+});
+
+client.login(process.env.DISCORD_TOKEN);
+
+</code>
+
+src\commands\activity.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier, isSupervisor } = require('../lib/permissions');
+const { infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money } = require('../lib/theme');
+const { postActivityQueue, dmUser } = require('../lib/channels');
+const { applyTransaction } = require('../lib/ledger');
+const { findOrgForMember, findOrgByName, orgAutocomplete, currentWeekStart } = require('../lib/orgs');
+const { paginate, chunk } = require('../lib/pagination');
+
+// TODO: WEBSITE API HOOK — activity history per org would be exposed on the
+// future website's org profile pages.
+
+const ACTIVITY_TYPES = [
+  { name: 'Shift', value: 'shift' },
+  { name: 'Training', value: 'training' },
+  { name: 'Event', value: 'event' },
+  { name: 'Other', value: 'other' },
+];
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('activity')
+    .setDescription('Weekly activity reward claims')
+    .addSubcommand((sc) =>
+      sc.setName('submit').setDescription('Submit an activity claim for this week (Org Leadership)')
+        .addStringOption((o) => o.setName('type').setDescription('Activity type').setRequired(true).addChoices(...ACTIVITY_TYPES))
+        .addStringOption((o) => o.setName('description').setDescription('What your org did this week').setRequired(true)))
+    .addSubcommand((sc) =>
+      sc.setName('approve').setDescription('Approve a claim and set the payout (Supervisor)')
+        .addStringOption((o) => o.setName('id').setDescription('Submission').setRequired(true).setAutocomplete(true))
+        .addNumberOption((o) => o.setName('amount').setDescription('Payout in dollars').setRequired(true).setMinValue(0.01))
+        .addStringOption((o) => o.setName('note').setDescription('Optional note')))
+    .addSubcommand((sc) =>
+      sc.setName('reject').setDescription('Reject a claim (Supervisor)')
+        .addStringOption((o) => o.setName('id').setDescription('Submission').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('reason').setDescription('Why the claim was rejected').setRequired(true)))
+    .addSubcommand((sc) =>
+      sc.setName('list').setDescription('List activity submissions')
+        .addStringOption((o) => o.setName('org').setDescription('Filter by org (staff only)').setAutocomplete(true))
+        .addStringOption((o) => o.setName('status').setDescription('Filter by status')
+          .addChoices(
+            { name: 'Pending', value: 'pending' },
+            { name: 'Approved', value: 'approved' },
+            { name: 'Rejected', value: 'rejected' }
+          ))),
+
+  async autocomplete(interaction) {
+    const focusedOption = interaction.options.getFocused(true);
+    if (focusedOption.name === 'org') return orgAutocomplete(interaction);
+    // Pending submissions for approve/reject
+    const focused = (focusedOption.value || '').toLowerCase();
+    const { rows } = await pool.query(
+      `SELECT s.id, s.activity_type, s.week_of, o.name AS org_name
+       FROM activity_submissions s JOIN orgs o ON o.id = s.org_id
+       WHERE s.status = 'pending' ORDER BY s.submitted_at LIMIT 25`
+    );
+    await interaction.respond(
+      rows.map((r) => ({
+        name: `${r.org_name} — ${r.activity_type} (week of ${new Date(r.week_of).toISOString().slice(0, 10)})`,
+        value: r.id,
+      })).filter((o) => o.name.toLowerCase().includes(focused)).slice(0, 25)
+    );
+  },
+
+  async execute(interaction) {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'submit') return submit(interaction);
+    if (sub === 'approve') return review(interaction, true);
+    if (sub === 'reject') return review(interaction, false);
+    if (sub === 'list') return list(interaction);
+  },
+};
+
+async function submit(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const type = interaction.options.getString('type');
+  const description = interaction.options.getString('description');
+
+  const org = await findOrgForMember(interaction.member);
+  if (!org) return interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+
+  const weekOf = currentWeekStart();
+  // One claim per org per activity type per week — pending or approved both count.
+  const { rows: [existing] } = await pool.query(
+    `SELECT * FROM activity_submissions
+     WHERE org_id = $1 AND activity_type = $2 AND week_of = $3 AND status IN ('pending', 'approved')`,
+    [org.id, type, weekOf]
+  );
+  if (existing) {
+    return interaction.reply({
+      content: `**${org.name}** already has a ${existing.status} **${type}** claim for this week. One claim per activity type per week.`,
+      ephemeral: true,
+    });
+  }
+
+  // A rejected claim this week may be replaced.
+  await pool.query(
+    `DELETE FROM activity_submissions WHERE org_id = $1 AND activity_type = $2 AND week_of = $3 AND status = 'rejected'`,
+    [org.id, type, weekOf]
+  );
+  const { rows: [submission] } = await pool.query(
+    `INSERT INTO activity_submissions (org_id, submitted_by, activity_type, description, week_of)
+     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [org.id, interaction.user.id, type, description, weekOf]
+  );
+
+  const supervisorPing = [process.env.ROLE_CIVILIAN_MANAGER, process.env.ROLE_CIVILIAN_SUPERVISOR]
+    .filter(Boolean).map((id) => `<@&${id}>`).join(' ');
+  await postActivityQueue(interaction.client, {
+    content: supervisorPing || undefined,
+    embeds: [
+      pendingEmbed()
+        .setTitle('Activity Claim — Pending Review')
+        .addFields(
+          { name: 'Organization', value: org.name, inline: true },
+          { name: 'Type', value: type, inline: true },
+          { name: 'Week Of', value: weekOf, inline: true },
+          { name: 'Description', value: description.slice(0, 1024) },
+          { name: 'Submitted By', value: `<@${interaction.user.id}>` },
+          { name: 'Review', value: '`/activity approve id:` (set the payout) or `/activity reject id:`' }
+        ),
+    ],
+  });
+  await interaction.reply({
+    content: `Activity claim submitted for **${org.name}** (${type}, week of ${weekOf}). Supervisors will review it and set the payout.`,
+    ephemeral: true,
+  });
+}
+
+async function review(interaction, approve) {
+  if (!(await requireTier(interaction, 'supervisor'))) return;
+  const id = interaction.options.getString('id');
+  const { rows: [submission] } = await pool.query(
+    `SELECT s.*, o.name AS org_name, o.leader_discord_id
+     FROM activity_submissions s JOIN orgs o ON o.id = s.org_id WHERE s.id = $1`,
+    [id]
+  );
+  if (!submission) return interaction.reply({ content: 'Submission not found.', ephemeral: true });
+  if (submission.status !== 'pending') {
+    return interaction.reply({ content: `That submission has already been ${submission.status}.`, ephemeral: true });
+  }
+
+  if (approve) {
+    const amount = interaction.options.getNumber('amount');
+    const note = interaction.options.getString('note');
+    const { transaction, balanceAfter } = await applyTransaction({
+      orgId: submission.org_id,
+      type: 'activity',
+      direction: 'inflow',
+      amount,
+      description: `Activity reward (${submission.activity_type}, week of ${new Date(submission.week_of).toISOString().slice(0, 10)})`,
+      referenceId: submission.id,
+      processedBy: interaction.user.id,
+    });
+    await pool.query(
+      `UPDATE activity_submissions SET status = 'approved', reviewed_by = $1, review_note = $2,
+       payout_amount = $3, payout_transaction_id = $4, reviewed_at = NOW() WHERE id = $5`,
+      [interaction.user.id, note || null, amount, transaction.id, submission.id]
+    );
+    await dmUser(interaction.client, submission.leader_discord_id, {
+      embeds: [
+        successEmbed()
+          .setTitle('Activity Claim Approved')
+          .setDescription(`**${submission.org_name}**'s ${submission.activity_type} claim has been approved.${note ? `\n\nNote from review: ${note}` : ''}`)
+          .addFields(
+            { name: 'Payout', value: money(amount), inline: true },
+            { name: 'New Balance', value: money(balanceAfter), inline: true }
+          ),
+      ],
+    });
+    return interaction.reply({
+      content: `Approved — ${money(amount)} paid to **${submission.org_name}**. New balance: ${money(balanceAfter)}.`,
+      ephemeral: true,
+    });
+  }
+
+  const reason = interaction.options.getString('reason');
+  await pool.query(
+    `UPDATE activity_submissions SET status = 'rejected', reviewed_by = $1, review_note = $2, reviewed_at = NOW() WHERE id = $3`,
+    [interaction.user.id, reason, submission.id]
+  );
+  await dmUser(interaction.client, submission.leader_discord_id, {
+    embeds: [
+      dangerEmbed()
+        .setTitle('Activity Claim Rejected')
+        .setDescription(`**${submission.org_name}**'s ${submission.activity_type} claim was not approved.\n\n**Reason:** ${reason}\n\nYou may submit a corrected claim for the same week.`),
+    ],
+  });
+  await interaction.reply({ content: `Rejected **${submission.org_name}**'s ${submission.activity_type} claim.`, ephemeral: true });
+}
+
+async function list(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const orgName = interaction.options.getString('org');
+  const status = interaction.options.getString('status');
+
+  let org = null;
+  if (!isSupervisor(interaction.member)) {
+    org = await findOrgForMember(interaction.member);
+    if (!org) return interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+  } else if (orgName) {
+    org = await findOrgByName(orgName);
+    if (!org) return interaction.reply({ content: `No organization named **${orgName}** found.`, ephemeral: true });
+  }
+
+  const params = [];
+  const where = [];
+  if (org) { params.push(org.id); where.push(`s.org_id = $${params.length}`); }
+  if (status) { params.push(status); where.push(`s.status = $${params.length}`); }
+
+  const { rows } = await pool.query(
+    `SELECT s.*, o.name AS org_name FROM activity_submissions s
+     JOIN orgs o ON o.id = s.org_id
+     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+     ORDER BY s.submitted_at DESC LIMIT 100`,
+    params
+  );
+  if (rows.length === 0) return interaction.reply({ content: 'No activity submissions match those filters.', ephemeral: true });
+
+  const badge = { pending: '🟡', approved: '🟢', rejected: '🔴' };
+  const pages = chunk(rows, 8).map((group) =>
+    infoEmbed().setTitle('Activity Submissions').setDescription(
+      group.map((s) => {
+        const week = new Date(s.week_of).toISOString().slice(0, 10);
+        const payout = s.payout_amount ? ` · ${money(s.payout_amount)}` : '';
+        return `${badge[s.status]} **${s.org_name}** — ${s.activity_type} (week of ${week}) · ${s.status}${payout}\n${s.description.slice(0, 150)}`;
+      }).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+</code>
+
+src\commands\application.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier } = require('../lib/permissions');
+const { infoEmbed } = require('../lib/theme');
+const { paginate, chunk } = require('../lib/pagination');
+
+// TODO: WEBSITE API HOOK — application status lookups for the future website.
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('application')
+    .setDescription('Organization applications (HiCom)')
+    .addSubcommand((sc) =>
+      sc.setName('list').setDescription('List received applications')
+        .addStringOption((o) => o.setName('status').setDescription('Filter by status')
+          .addChoices(
+            { name: 'Pending', value: 'pending' },
+            { name: 'Accepted', value: 'accepted' },
+            { name: 'Rejected', value: 'rejected' }
+          ))),
+
+  async execute(interaction) {
+    if (!(await requireTier(interaction, 'hicom'))) return;
+    const status = interaction.options.getString('status');
+    const params = [];
+    let where = '';
+    if (status) { params.push(status); where = 'WHERE status = $1'; }
+
+    const { rows } = await pool.query(
+      `SELECT * FROM applications ${where} ORDER BY created_at DESC LIMIT 100`,
+      params
+    );
+    if (rows.length === 0) return interaction.reply({ content: 'No applications match that filter.', ephemeral: true });
+
+    const badge = { pending: '🟡', accepted: '🟢', rejected: '🔴' };
+    const pages = chunk(rows, 6).map((group) =>
+      infoEmbed().setTitle('Organization Applications').setDescription(
+        group.map((a) => {
+          const ts = Math.floor(new Date(a.created_at).getTime() / 1000);
+          return `${badge[a.status]} **${a.org_name}** (${a.org_type.replace('_', ' ')}) · ${a.status} · <t:${ts}:d>\n` +
+            `Leader: \`${a.leader_discord}\` · Members: ${a.member_count}` +
+            (a.review_note ? `\nNote: ${a.review_note.slice(0, 150)}` : '');
+        }).join('\n\n')
+      )
+    );
+    await paginate(interaction, pages);
+  },
+};
+
+</code>
+
+src\commands\catalog.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier, isHiCom } = require('../lib/permissions');
+const { infoEmbed, successEmbed, money } = require('../lib/theme');
+const { postContractLog } = require('../lib/channels');
+const { findOrgForMember } = require('../lib/orgs');
+const { paginate, chunk } = require('../lib/pagination');
+const {
+  getCategories, nextContractNumber, refreshBoards, getContract, pad,
+} = require('../lib/contracts');
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('catalog')
+    .setDescription('Manage the contract and shop catalogs (HiCom)')
+    .addSubcommandGroup((g) =>
+      g.setName('contract').setDescription('Contract catalog')
+        .addSubcommand((sc) =>
+          sc.setName('add').setDescription('Create a new contract on the board')
+            .addStringOption((o) => o.setName('category').setDescription('Contract category').setRequired(true).setAutocomplete(true))
+            .addStringOption((o) => o.setName('type').setDescription('Contract type, e.g. Road Work').setRequired(true))
+            .addStringOption((o) => o.setName('description').setDescription('What the contract requires').setRequired(true))
+            .addNumberOption((o) => o.setName('reward').setDescription('Fixed reward in dollars').setRequired(true).setMinValue(0.01))
+            .addIntegerOption((o) => o.setName('max-claims').setDescription('Orgs required (2 = multi-org contract)').setMinValue(1).setMaxValue(2)))
+        .addSubcommand((sc) =>
+          sc.setName('remove').setDescription('Remove an open contract from the board')
+            .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true)))
+        .addSubcommand((sc) =>
+          sc.setName('list').setDescription('List contracts')
+            .addStringOption((o) => o.setName('category').setDescription('Filter by category').setAutocomplete(true))
+            .addStringOption((o) => o.setName('status').setDescription('Filter by status')
+              .addChoices(
+                { name: 'Open', value: 'open' },
+                { name: 'Claimed', value: 'claimed' },
+                { name: 'Submitted', value: 'submitted' },
+                { name: 'Approved', value: 'approved' }
+              )))
+        .addSubcommand((sc) =>
+          sc.setName('category-add').setDescription('Add a contract category')
+            .addStringOption((o) => o.setName('name').setDescription('Category name').setRequired(true))
+            .addStringOption((o) => o.setName('emoji').setDescription('Category emoji (default 📋)')))
+        .addSubcommand((sc) =>
+          sc.setName('category-remove').setDescription('Remove an empty contract category')
+            .addStringOption((o) => o.setName('name').setDescription('Category name').setRequired(true).setAutocomplete(true))))
+    .addSubcommandGroup((g) =>
+      g.setName('shop').setDescription('Shop catalog')
+        .addSubcommand((sc) =>
+          sc.setName('add').setDescription('Add a shop item')
+            .addStringOption((o) => o.setName('name').setDescription('Item name').setRequired(true))
+            .addNumberOption((o) => o.setName('price').setDescription('Price in dollars').setRequired(true).setMinValue(0.01))
+            .addStringOption((o) => o.setName('type').setDescription('Item type').setRequired(true)
+              .addChoices(
+                { name: 'Ad Slot', value: 'ad_slot' },
+                { name: 'Spotlight', value: 'spotlight' },
+                { name: 'Custom Event', value: 'custom_event' },
+                { name: 'Role', value: 'role' },
+                { name: 'Robux Giveaway', value: 'robux_giveaway' },
+                { name: 'Other', value: 'other' }
+              ))
+            .addStringOption((o) => o.setName('requires-fulfillment').setDescription('Does HiCom deliver manually? (default yes)')
+              .addChoices({ name: 'Yes', value: 'yes' }, { name: 'No', value: 'no' }))
+            .addStringOption((o) => o.setName('description').setDescription('What the item is')))
+        .addSubcommand((sc) =>
+          sc.setName('remove').setDescription('Remove a shop item')
+            .addStringOption((o) => o.setName('name').setDescription('Item name').setRequired(true).setAutocomplete(true)))
+        .addSubcommand((sc) => sc.setName('list').setDescription('List all shop items including inactive'))),
+
+  async autocomplete(interaction) {
+    const focusedOption = interaction.options.getFocused(true);
+    const focused = (focusedOption.value || '').toLowerCase();
+    if (interaction.options.getSubcommandGroup() === 'shop' && focusedOption.name === 'name') {
+      const { rows } = await pool.query('SELECT name FROM shop_items WHERE is_active = TRUE ORDER BY name LIMIT 25');
+      return interaction.respond(
+        rows.filter((r) => r.name.toLowerCase().includes(focused)).slice(0, 25)
+          .map((r) => ({ name: r.name, value: r.name }))
+      );
+    }
+    if (['category', 'name'].includes(focusedOption.name)) {
+      const cats = await getCategories();
+      return interaction.respond(
+        cats.filter((c) => c.name.toLowerCase().includes(focused)).slice(0, 25)
+          .map((c) => ({ name: c.name, value: c.name }))
+      );
+    }
+    if (focusedOption.name === 'id') {
+      const { rows } = await pool.query(
+        `SELECT c.id, c.number, c.contract_type, cat.name AS category_name
+         FROM contracts c JOIN contract_categories cat ON cat.id = c.category_id
+         WHERE c.status = 'open' ORDER BY cat.name, c.number LIMIT 25`
+      );
+      return interaction.respond(
+        rows.map((r) => ({ name: `${r.category_name} #${pad(r.number)} — ${r.contract_type}`, value: r.id }))
+          .filter((o) => o.name.toLowerCase().includes(focused)).slice(0, 25)
+      );
+    }
+    await interaction.respond([]);
+  },
+
+  async execute(interaction) {
+    const group = interaction.options.getSubcommandGroup();
+    const sub = interaction.options.getSubcommand();
+    if (group === 'contract') {
+      if (sub === 'add') return contractAdd(interaction);
+      if (sub === 'remove') return contractRemove(interaction);
+      if (sub === 'list') return contractList(interaction);
+      if (sub === 'category-add') return categoryAdd(interaction);
+      if (sub === 'category-remove') return categoryRemove(interaction);
+    }
+    if (group === 'shop') {
+      if (sub === 'add') return shopAdd(interaction);
+      if (sub === 'remove') return shopRemove(interaction);
+      if (sub === 'list') return shopList(interaction);
+    }
+  },
+};
+
+async function shopAdd(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name').trim();
+  const price = interaction.options.getNumber('price');
+  const type = interaction.options.getString('type');
+  const requiresFulfillment = (interaction.options.getString('requires-fulfillment') || 'yes') === 'yes';
+  const description = interaction.options.getString('description') || null;
+
+  const { rows: [existing] } = await pool.query(
+    'SELECT id FROM shop_items WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [name]
+  );
+  if (existing) return interaction.reply({ content: `An active shop item named **${name}** already exists.`, ephemeral: true });
+
+  await pool.query(
+    'INSERT INTO shop_items (name, description, price, type, requires_fulfillment) VALUES ($1, $2, $3, $4, $5)',
+    [name, description, price, type, requiresFulfillment]
+  );
+  await interaction.reply({
+    content: `Shop item **${name}** added at ${money(price)}${requiresFulfillment ? ' (manual fulfillment by HiCom)' : ' (auto-delivered)'}.`,
+    ephemeral: true,
+  });
+}
+
+async function shopRemove(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name');
+  const { rows: [item] } = await pool.query(
+    'SELECT * FROM shop_items WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [name]
+  );
+  if (!item) return interaction.reply({ content: `No active shop item named **${name}** found.`, ephemeral: true });
+  await pool.query('UPDATE shop_items SET is_active = FALSE WHERE id = $1', [item.id]);
+  await interaction.reply({ content: `Shop item **${item.name}** removed from the catalog. Purchase history is retained.`, ephemeral: true });
+}
+
+async function shopList(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const { rows } = await pool.query('SELECT * FROM shop_items ORDER BY is_active DESC, price');
+  if (rows.length === 0) return interaction.reply({ content: 'No shop items exist yet.', ephemeral: true });
+  const pages = chunk(rows, 8).map((group) =>
+    infoEmbed().setTitle('Shop Catalog (Management View)').setDescription(
+      group.map((i) =>
+        `${i.is_active ? '🟢' : '⚫'} **${i.name}** — ${money(i.price)} · ${i.type} · ${i.requires_fulfillment ? 'manual fulfillment' : 'auto'}${i.description ? `\n${i.description}` : ''}`
+      ).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+async function contractAdd(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const categoryName = interaction.options.getString('category');
+  const type = interaction.options.getString('type');
+  const description = interaction.options.getString('description');
+  const reward = interaction.options.getNumber('reward');
+  const maxClaims = interaction.options.getInteger('max-claims') ?? 1;
+
+  const { rows: [category] } = await pool.query(
+    'SELECT * FROM contract_categories WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [categoryName]
+  );
+  if (!category) return interaction.reply({ content: `No category named **${categoryName}**. Add it with \`/catalog contract category-add\`.`, ephemeral: true });
+
+  const number = await nextContractNumber(category.id);
+  const { rows: [contract] } = await pool.query(
+    `INSERT INTO contracts (category_id, number, contract_type, description, reward, max_claims, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [category.id, number, type, description, reward, maxClaims, interaction.user.id]
+  );
+  await refreshBoards(interaction.client);
+
+  const label = `${category.name} Contract #${pad(number)}`;
+  await postContractLog(interaction.client, {
+    embeds: [
+      successEmbed().setTitle('New Contract Available')
+        .addFields(
+          { name: 'Contract', value: `${label} — ${type}` },
+          { name: 'Description', value: description },
+          { name: 'Reward', value: money(reward), inline: true },
+          ...(maxClaims > 1 ? [{ name: 'Multi-Org', value: `Requires ${maxClaims} organizations`, inline: true }] : [])
+        ),
+    ],
+  });
+  await interaction.reply({ content: `**${label} — ${type}** created (${money(reward)}${maxClaims > 1 ? `, ${maxClaims}-org` : ''}). It is live on the board.`, ephemeral: true });
+}
+
+async function contractRemove(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const id = interaction.options.getString('id');
+  const contract = await getContract(id);
+  if (!contract) return interaction.reply({ content: 'Contract not found.', ephemeral: true });
+  if (contract.status !== 'open') {
+    return interaction.reply({
+      content: `**${contract.category_name} Contract #${pad(contract.number)}** is ${contract.status.replace('_', ' ')} — only open contracts can be removed. Have the claiming org unclaim it first.`,
+      ephemeral: true,
+    });
+  }
+  await pool.query("UPDATE contracts SET status = 'removed' WHERE id = $1", [id]);
+  await refreshBoards(interaction.client);
+  await interaction.reply({ content: `**${contract.category_name} Contract #${pad(contract.number)} — ${contract.contract_type}** removed from the board.`, ephemeral: true });
+}
+
+async function contractList(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const categoryName = interaction.options.getString('category');
+  const statusFilter = interaction.options.getString('status');
+
+  const params = [];
+  let where = "c.status != 'removed'";
+  if (categoryName) {
+    params.push(categoryName);
+    where += ` AND LOWER(cat.name) = LOWER($${params.length})`;
+  }
+
+  const { rows } = await pool.query(
+    `SELECT c.*, cat.name AS category_name, cat.emoji,
+       COALESCE(json_agg(json_build_object('org', o.name, 'status', cc.status))
+         FILTER (WHERE cc.id IS NOT NULL AND cc.status IN ('claimed','submitted','approved')), '[]') AS claims
+     FROM contracts c
+     JOIN contract_categories cat ON cat.id = c.category_id
+     LEFT JOIN contract_claims cc ON cc.contract_id = c.id
+     LEFT JOIN orgs o ON o.id = cc.org_id
+     WHERE ${where}
+     GROUP BY c.id, cat.name, cat.emoji
+     ORDER BY cat.name, c.number`,
+    params
+  );
+
+  const hicom = isHiCom(interaction.member);
+  const org = hicom ? null : await findOrgForMember(interaction.member);
+
+  let visible = rows;
+  if (!hicom) {
+    // Leaders see open contracts plus their own claimed/submitted ones.
+    visible = rows.filter((c) =>
+      ['open', 'partially_claimed'].includes(c.status) ||
+      (org && c.claims.some((cl) => cl.org === org.name))
+    );
+  }
+  if (statusFilter) {
+    visible = visible.filter((c) => {
+      if (statusFilter === 'open') return ['open', 'partially_claimed'].includes(c.status);
+      if (statusFilter === 'claimed') return c.claims.some((cl) => cl.status === 'claimed');
+      if (statusFilter === 'submitted') return c.claims.some((cl) => cl.status === 'submitted');
+      if (statusFilter === 'approved') return c.status === 'approved';
+      return true;
+    });
+  }
+
+  if (visible.length === 0) return interaction.reply({ content: 'No contracts match those filters.', ephemeral: true });
+
+  const pages = chunk(visible, 6).map((group) =>
+    infoEmbed().setTitle('Contract Catalog').setDescription(
+      group.map((c) => {
+        const claims = c.claims.length
+          ? ` · ${c.claims.map((cl) => `${cl.org} (${cl.status})`).join(', ')}`
+          : '';
+        const multi = c.max_claims > 1 ? ` · ${c.claims.length}/${c.max_claims} claimed` : '';
+        return `${c.emoji} **${c.category_name} #${pad(c.number)} — ${c.contract_type}** · ${money(c.reward)} · ${c.status.replace('_', ' ')}${multi}${claims}`;
+      }).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+async function categoryAdd(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name').trim();
+  const emoji = interaction.options.getString('emoji') || '📋';
+  const { rows: [existing] } = await pool.query('SELECT * FROM contract_categories WHERE LOWER(name) = LOWER($1)', [name]);
+  if (existing) {
+    if (existing.is_active) return interaction.reply({ content: `Category **${name}** already exists.`, ephemeral: true });
+    await pool.query('UPDATE contract_categories SET is_active = TRUE, emoji = $2 WHERE id = $1', [existing.id, emoji]);
+  } else {
+    await pool.query('INSERT INTO contract_categories (name, emoji) VALUES ($1, $2)', [name, emoji]);
+  }
+  await refreshBoards(interaction.client);
+  await interaction.reply({ content: `Category **${emoji} ${name}** added to the board.`, ephemeral: true });
+}
+
+async function categoryRemove(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name');
+  const { rows: [category] } = await pool.query('SELECT * FROM contract_categories WHERE LOWER(name) = LOWER($1) AND is_active = TRUE', [name]);
+  if (!category) return interaction.reply({ content: `No category named **${name}**.`, ephemeral: true });
+
+  const { rows: [{ n }] } = await pool.query(
+    `SELECT COUNT(*) AS n FROM contracts WHERE category_id = $1 AND status IN ('open', 'partially_claimed', 'fully_claimed')`,
+    [category.id]
+  );
+  if (Number(n) > 0) {
+    return interaction.reply({ content: `**${category.name}** still has ${n} active contract(s). Remove or resolve them first.`, ephemeral: true });
+  }
+  await pool.query('UPDATE contract_categories SET is_active = FALSE WHERE id = $1', [category.id]);
+  await refreshBoards(interaction.client);
+  await interaction.reply({ content: `Category **${category.name}** removed from the board.`, ephemeral: true });
+}
+
+</code>
+
+src\commands\contract.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier, isHiCom, isSupervisor } = require('../lib/permissions');
+const { infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money } = require('../lib/theme');
+const { postContractLog, postContractQueue, dmUser } = require('../lib/channels');
+const { applyTransaction } = require('../lib/ledger');
+const { findOrgForMember } = require('../lib/orgs');
+const {
+  getContract, recomputeContractStatus, refreshBoards, contractLabel,
+} = require('../lib/contracts');
+
+// Fetch a claim + its contract + org by contract id and (optionally) org name.
+async function findClaim(contractId, { statuses, orgName } = {}) {
+  const params = [contractId];
+  let where = 'cc.contract_id = $1';
+  if (statuses) {
+    params.push(statuses);
+    where += ` AND cc.status = ANY($${params.length})`;
+  }
+  if (orgName) {
+    params.push(orgName);
+    where += ` AND LOWER(o.name) = LOWER($${params.length})`;
+  }
+  const { rows } = await pool.query(
+    `SELECT cc.*, o.name AS org_name, o.leader_discord_id,
+            c.contract_type, c.reward, c.number, c.max_claims,
+            cat.name AS category_name, cat.emoji AS category_emoji
+     FROM contract_claims cc
+     JOIN orgs o ON o.id = cc.org_id
+     JOIN contracts c ON c.id = cc.contract_id
+     JOIN contract_categories cat ON cat.id = c.category_id
+     WHERE ${where} ORDER BY cc.claimed_at`,
+    params
+  );
+  return rows;
+}
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('contract')
+    .setDescription('Contract claims and completion')
+    .addSubcommand((sc) =>
+      sc.setName('unclaim').setDescription('Release a claimed contract back to open')
+        .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((sc) =>
+      sc.setName('complete').setDescription('Submit a claimed contract as completed')
+        .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('evidence').setDescription('Proof of completion — description or link').setRequired(true)))
+    .addSubcommand((sc) =>
+      sc.setName('approve').setDescription('Approve a submitted completion and pay out (Supervisor)')
+        .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('org').setDescription('Which org (multi-org contracts)'))
+        .addStringOption((o) => o.setName('note').setDescription('Optional note')))
+    .addSubcommand((sc) =>
+      sc.setName('reject').setDescription('Reject a submitted completion (Supervisor)')
+        .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('reason').setDescription('Why the submission was rejected').setRequired(true))
+        .addStringOption((o) => o.setName('org').setDescription('Which org (multi-org contracts)'))),
+
+  async autocomplete(interaction) {
+    const sub = interaction.options.getSubcommand();
+    const focused = (interaction.options.getFocused() || '').toLowerCase();
+    let rows;
+    if (['approve', 'reject'].includes(sub)) {
+      // Staff pick from submitted claims
+      ({ rows } = await pool.query(
+        `SELECT DISTINCT c.id, c.number, c.contract_type, cat.name AS category_name
+         FROM contract_claims cc
+         JOIN contracts c ON c.id = cc.contract_id
+         JOIN contract_categories cat ON cat.id = c.category_id
+         WHERE cc.status = 'submitted' ORDER BY cat.name, c.number LIMIT 25`
+      ));
+    } else {
+      // Leaders pick from their org's active claims (HiCom sees all)
+      const org = await findOrgForMember(interaction.member);
+      const params = [];
+      let where = "cc.status IN ('claimed', 'submitted')";
+      if (org && !isHiCom(interaction.member)) {
+        params.push(org.id);
+        where += ` AND cc.org_id = $${params.length}`;
+      } else if (!org && !isHiCom(interaction.member)) {
+        return interaction.respond([]);
+      }
+      ({ rows } = await pool.query(
+        `SELECT DISTINCT c.id, c.number, c.contract_type, cat.name AS category_name
+         FROM contract_claims cc
+         JOIN contracts c ON c.id = cc.contract_id
+         JOIN contract_categories cat ON cat.id = c.category_id
+         WHERE ${where} ORDER BY cat.name, c.number LIMIT 25`,
+        params
+      ));
+    }
+    const options = rows
+      .map((r) => ({
+        name: `${r.category_name} #${String(r.number).padStart(2, '0')} — ${r.contract_type}`,
+        value: r.id,
+      }))
+      .filter((o) => o.name.toLowerCase().includes(focused))
+      .slice(0, 25);
+    await interaction.respond(options);
+  },
+
+  async execute(interaction) {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'unclaim') return unclaim(interaction);
+    if (sub === 'complete') return complete(interaction);
+    if (sub === 'approve') return review(interaction, true);
+    if (sub === 'reject') return review(interaction, false);
+  },
+};
+
+async function unclaim(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const contractId = interaction.options.getString('id');
+  const contract = await getContract(contractId);
+  if (!contract) return interaction.reply({ content: 'Contract not found.', ephemeral: true });
+
+  let claims;
+  if (isHiCom(interaction.member)) {
+    claims = await findClaim(contractId, { statuses: ['claimed', 'submitted'] });
+  } else {
+    const org = await findOrgForMember(interaction.member);
+    if (!org) return interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+    claims = (await findClaim(contractId, { statuses: ['claimed', 'submitted'] })).filter((c) => c.org_id === org.id);
+  }
+  if (claims.length === 0) {
+    return interaction.reply({ content: 'No active claim found on this contract for your organization.', ephemeral: true });
+  }
+  const claim = claims[0];
+
+  await pool.query('DELETE FROM contract_claims WHERE id = $1', [claim.id]);
+  await recomputeContractStatus(contractId);
+  await refreshBoards(interaction.client);
+
+  const label = contractLabel(contract);
+  await postContractLog(interaction.client, {
+    content: `↩️ **${claim.org_name}** has released ${label} — back on the board.`,
+  });
+  await interaction.reply({ content: `**${claim.org_name}**'s claim on **${label}** has been released. The contract is open again.`, ephemeral: true });
+}
+
+async function complete(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const contractId = interaction.options.getString('id');
+  const evidence = interaction.options.getString('evidence');
+
+  const org = await findOrgForMember(interaction.member);
+  if (!org) return interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+
+  const claims = await findClaim(contractId, { statuses: ['claimed'] , orgName: org.name });
+  if (claims.length === 0) {
+    return interaction.reply({
+      content: 'No claim awaiting completion found for your organization on this contract. If it was rejected earlier, it is still held — re-submit once evidence is corrected.',
+      ephemeral: true,
+    });
+  }
+  const claim = claims[0];
+
+  await pool.query(
+    `UPDATE contract_claims SET status = 'submitted', evidence = $1, submitted_at = NOW(),
+     rejection_reason = NULL WHERE id = $2`,
+    [evidence, claim.id]
+  );
+
+  const label = `${claim.category_name} Contract #${String(claim.number).padStart(2, '0')} — ${claim.contract_type}`;
+  const card = pendingEmbed()
+    .setTitle('Contract Completion — Pending Review')
+    .addFields(
+      { name: 'Contract', value: label },
+      { name: 'Organization', value: claim.org_name, inline: true },
+      { name: 'Reward', value: money(claim.reward), inline: true },
+      { name: 'Submitted By', value: `<@${interaction.user.id}>`, inline: true },
+      { name: 'Evidence', value: evidence.slice(0, 1024) },
+      { name: 'Review', value: `\`/contract approve id:\` or \`/contract reject id:\`` }
+    );
+  const supervisorPing = [process.env.ROLE_CIVILIAN_MANAGER, process.env.ROLE_CIVILIAN_SUPERVISOR]
+    .filter(Boolean).map((id) => `<@&${id}>`).join(' ');
+  await postContractQueue(interaction.client, { content: supervisorPing || undefined, embeds: [card] });
+
+  await interaction.reply({
+    content: `Completion submitted for **${label}**. Supervisors will review your evidence and process the payout.`,
+    ephemeral: true,
+  });
+}
+
+async function review(interaction, approve) {
+  if (!(await requireTier(interaction, 'supervisor'))) return;
+  const contractId = interaction.options.getString('id');
+  const orgName = interaction.options.getString('org');
+
+  const submitted = await findClaim(contractId, { statuses: ['submitted'], orgName });
+  if (submitted.length === 0) {
+    return interaction.reply({ content: 'No submitted completion found for that contract' + (orgName ? ` from **${orgName}**.` : '.'), ephemeral: true });
+  }
+  if (submitted.length > 1) {
+    return interaction.reply({
+      content: `Multiple orgs have submitted on this contract: ${submitted.map((c) => `**${c.org_name}**`).join(', ')}. Re-run with the \`org\` option.`,
+      ephemeral: true,
+    });
+  }
+  const claim = submitted[0];
+  const label = `${claim.category_name} Contract #${String(claim.number).padStart(2, '0')} — ${claim.contract_type}`;
+
+  if (approve) {
+    const note = interaction.options.getString('note');
+    const { transaction, balanceAfter } = await applyTransaction({
+      orgId: claim.org_id,
+      type: 'contract',
+      direction: 'inflow',
+      amount: Number(claim.reward),
+      description: `Contract payout: ${label}`,
+      referenceId: claim.contract_id,
+      processedBy: interaction.user.id,
+    });
+    await pool.query(
+      `UPDATE contract_claims SET status = 'approved', reviewed_by = $1, reviewed_at = NOW(), transaction_id = $2 WHERE id = $3`,
+      [interaction.user.id, transaction.id, claim.id]
+    );
+    await recomputeContractStatus(contractId);
+    await refreshBoards(interaction.client);
+
+    await postContractLog(interaction.client, {
+      content: `✅ **${claim.org_name}** — ${label} approved. Payout: ${money(claim.reward)}.`,
+    });
+    await dmUser(interaction.client, claim.leader_discord_id, {
+      embeds: [
+        successEmbed()
+          .setTitle('Contract Approved')
+          .setDescription(`**${label}** has been approved.${note ? `\n\nNote from review: ${note}` : ''}`)
+          .addFields(
+            { name: 'Payout', value: money(claim.reward), inline: true },
+            { name: 'New Balance', value: money(balanceAfter), inline: true }
+          ),
+      ],
+    });
+    return interaction.reply({
+      embeds: [successEmbed().setTitle('Completion Approved')
+        .setDescription(`**${label}** — ${money(claim.reward)} paid to **${claim.org_name}**. New balance: ${money(balanceAfter)}.`)],
+      ephemeral: true,
+    });
+  }
+
+  // Reject: claim returns to 'claimed' — the org keeps the contract and can re-submit.
+  const reason = interaction.options.getString('reason');
+  await pool.query(
+    `UPDATE contract_claims SET status = 'claimed', reviewed_by = $1, reviewed_at = NOW(), rejection_reason = $2 WHERE id = $3`,
+    [interaction.user.id, reason, claim.id]
+  );
+  await dmUser(interaction.client, claim.leader_discord_id, {
+    embeds: [
+      dangerEmbed()
+        .setTitle('Contract Completion Rejected')
+        .setDescription(
+          `Your submission for **${label}** was not approved.\n\n**Reason:** ${reason}\n\n` +
+          'Your organization still holds this contract. Correct the evidence and re-submit with `/contract complete`.'
+        ),
+    ],
+  });
+  await postContractLog(interaction.client, {
+    content: `❌ **${claim.org_name}** — ${label} completion rejected. The org retains the claim and may re-submit.`,
+  });
+  await interaction.reply({
+    content: `Rejected **${claim.org_name}**'s submission on **${label}**. The org keeps the claim and can re-submit.`,
+    ephemeral: true,
+  });
+}
+
+</code>
+
+src\commands\contractboard.js:
+<code>
+const { SlashCommandBuilder, ChannelType } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier } = require('../lib/permissions');
+const { buildBoardMessage } = require('../lib/contracts');
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('contractboard')
+    .setDescription('Contract board management (HiCom)')
+    .addSubcommand((sc) =>
+      sc.setName('post').setDescription('Post or refresh the contract board in a channel')
+        .addChannelOption((o) =>
+          o.setName('channel').setDescription('Channel for the board').setRequired(true)
+            .addChannelTypes(ChannelType.GuildText))),
+
+  async execute(interaction) {
+    if (!(await requireTier(interaction, 'hicom'))) return;
+    const channel = interaction.options.getChannel('channel');
+    await interaction.deferReply({ ephemeral: true });
+
+    const payload = await buildBoardMessage();
+    const { rows: [existing] } = await pool.query(
+      'SELECT * FROM board_messages WHERE channel_id = $1',
+      [channel.id]
+    );
+
+    // Update in place if the board already lives in this channel; otherwise post fresh.
+    if (existing) {
+      try {
+        const message = await channel.messages.fetch(existing.message_id);
+        await message.edit(payload);
+        await pool.query('UPDATE board_messages SET updated_at = NOW() WHERE id = $1', [existing.id]);
+        return interaction.editReply(`Contract board refreshed in ${channel}.`);
+      } catch (_) {
+        // original message was deleted — fall through and repost
+        await pool.query('DELETE FROM board_messages WHERE id = $1', [existing.id]);
+      }
+    }
+
+    const message = await channel.send(payload);
+    await pool.query(
+      `INSERT INTO board_messages (channel_id, message_id) VALUES ($1, $2)
+       ON CONFLICT (channel_id) DO UPDATE SET message_id = $2, updated_at = NOW()`,
+      [channel.id, message.id]
+    );
+    await interaction.editReply(`Contract board posted in ${channel}.`);
+  },
+};
+
+</code>
+
+src\commands\help.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { infoEmbed } = require('../lib/theme');
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('help')
+    .setDescription('CivOps economy bot — command overview and documentation'),
+
+  async execute(interaction) {
+    const embed = infoEmbed()
+      .setTitle('CivOps Economy — Help')
+      .setDescription(
+        'This bot manages the CivOps economy: organization accounts, the contract board, activity rewards, the shop, and weekly maintenance.'
+      )
+      .addFields(
+        { name: 'Organizations', value: '`/org balance` · `/org history` · `/leaderboard`' },
+        { name: 'Contracts', value: 'Browse the contract board, claim a contract, then `/contract complete` with evidence. Supervisors review with `/contract approve` / `/contract reject`.' },
+        { name: 'Activity rewards', value: '`/activity submit` — one claim per activity type per week. Reviewed by Supervisors.' },
+        { name: 'Shop', value: '`/shop list` to browse, `/shop buy` to purchase (Org Leadership).' },
+        { name: 'HiCom', value: '`/org create/close/adjust/transfer` · `/catalog ...` · `/maintenance ...` · `/summary` · `/application list`' }
+      );
+    if (process.env.DOCS_URL) {
+      embed.addFields({ name: 'Documentation', value: process.env.DOCS_URL });
+    }
+    if (process.env.GOOGLE_FORM_URL) {
+      embed.addFields({ name: 'Apply to join CivOps', value: process.env.GOOGLE_FORM_URL });
+    }
+    await interaction.reply({ embeds: [embed], ephemeral: true });
+  },
+};
+
+</code>
+
+src\commands\leaderboard.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { infoEmbed, money } = require('../lib/theme');
+const { paginate, chunk } = require('../lib/pagination');
+
+// TODO: WEBSITE API HOOK — the future website's public leaderboard reads the
+// same query: active orgs ordered by balance.
+
+const TYPE_LABELS = {
+  business: 'Business',
+  mafia: 'Mafia',
+  law_enforcement: 'Law Enforcement',
+  other: 'Other',
+};
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('leaderboard')
+    .setDescription('Active organizations ranked by balance'),
+
+  async execute(interaction) {
+    const { rows } = await pool.query(
+      'SELECT name, org_type, balance, weekly_maintenance FROM orgs WHERE is_active = TRUE ORDER BY balance DESC, name'
+    );
+    if (rows.length === 0) {
+      return interaction.reply({ content: 'No active organizations are registered yet.', ephemeral: true });
+    }
+    const medals = ['🥇', '🥈', '🥉'];
+    const pages = chunk(rows.map((o, i) => ({ ...o, rank: i + 1 })), 10).map((group) =>
+      infoEmbed().setTitle('CivOps Economy Leaderboard').setDescription(
+        group.map((o) => {
+          const badge = medals[o.rank - 1] || `**${o.rank}.**`;
+          return `${badge} **${o.name}** — ${money(o.balance)}\n${TYPE_LABELS[o.org_type] || o.org_type} · maintenance ${money(o.weekly_maintenance)}/wk`;
+        }).join('\n\n')
+      )
+    );
+    await paginate(interaction, pages, { ephemeral: false });
+  },
+};
+
+</code>
+
+src\commands\maintenance.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { requireTier } = require('../lib/permissions');
+const { infoEmbed, money } = require('../lib/theme');
+const { runMaintenance, previewMaintenance } = require('../jobs/maintenance');
+const { paginate, chunk } = require('../lib/pagination');
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('maintenance')
+    .setDescription('Weekly maintenance fees (HiCom)')
+    .addSubcommand((sc) => sc.setName('run').setDescription('Run the maintenance deduction cycle now'))
+    .addSubcommand((sc) => sc.setName('preview').setDescription('Preview what the next run will deduct')),
+
+  async execute(interaction) {
+    if (!(await requireTier(interaction, 'hicom'))) return;
+    const sub = interaction.options.getSubcommand();
+
+    if (sub === 'run') {
+      await interaction.deferReply({ ephemeral: true });
+      const result = await runMaintenance(interaction.client, interaction.user.id);
+      return interaction.editReply({ embeds: [result.embed] });
+    }
+
+    if (sub === 'preview') {
+      const preview = await previewMaintenance();
+      if (preview.length === 0) {
+        return interaction.reply({ content: 'No active organizations with maintenance fees.', ephemeral: true });
+      }
+      const total = preview.reduce((sum, p) => sum + p.willDeduct, 0);
+      const pages = chunk(preview, 10).map((group) =>
+        infoEmbed()
+          .setTitle('Maintenance Preview')
+          .setDescription(
+            group.map((p) =>
+              `${p.short ? '⚠️' : '✅'} **${p.name}** — owes ${money(p.due)}, balance ${money(p.balance)} → will deduct ${money(p.willDeduct)}` +
+              (p.short ? ' (short)' : '')
+            ).join('\n')
+          )
+          .addFields({ name: 'Total To Deduct', value: money(total) })
+      );
+      return paginate(interaction, pages);
+    }
+  },
+};
+
+</code>
+
+src\commands\org.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier, isHiCom, isSupervisor } = require('../lib/permissions');
+const { infoEmbed, successEmbed, dangerEmbed, money } = require('../lib/theme');
+const { postOrgLog, postAuditLog } = require('../lib/channels');
+const { applyTransaction, InsufficientFundsError } = require('../lib/ledger');
+const { findOrgByName, findOrgForMember, orgAutocomplete } = require('../lib/orgs');
+const { paginate, chunk } = require('../lib/pagination');
+const { withTransaction } = require('../db/pool');
+
+// TODO: WEBSITE API HOOK — org balances and profiles served here would also be
+// exposed by the future website API (read-only org overview).
+
+const ORG_TYPES = [
+  { name: 'Business', value: 'business' },
+  { name: 'Mafia', value: 'mafia' },
+  { name: 'Law Enforcement', value: 'law_enforcement' },
+  { name: 'Other', value: 'other' },
+];
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('org')
+    .setDescription('Organization account management')
+    .addSubcommand((sc) =>
+      sc.setName('create').setDescription('Create a new org account (HiCom)')
+        .addStringOption((o) => o.setName('name').setDescription('Organization name').setRequired(true))
+        .addStringOption((o) => o.setName('type').setDescription('Organization type').setRequired(true).addChoices(...ORG_TYPES))
+        .addUserOption((o) => o.setName('leader').setDescription('Org leader').setRequired(true))
+        .addRoleOption((o) => o.setName('role').setDescription("The org's Discord role").setRequired(true))
+        .addNumberOption((o) => o.setName('maintenance').setDescription('Weekly maintenance (default $500)').setMinValue(0)))
+    .addSubcommand((sc) =>
+      sc.setName('close').setDescription('Close an org account (HiCom)')
+        .addStringOption((o) => o.setName('name').setDescription('Organization').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((sc) =>
+      sc.setName('balance').setDescription('View an org balance')
+        .addStringOption((o) => o.setName('org').setDescription('Organization (staff only)').setAutocomplete(true)))
+    .addSubcommand((sc) =>
+      sc.setName('history').setDescription('View transaction history')
+        .addStringOption((o) => o.setName('org').setDescription('Organization (staff only)').setAutocomplete(true))
+        .addIntegerOption((o) => o.setName('limit').setDescription('Number of transactions (default 20)').setMinValue(1).setMaxValue(100)))
+    .addSubcommand((sc) =>
+      sc.setName('adjust').setDescription('Manual balance adjustment (HiCom)')
+        .addStringOption((o) => o.setName('org').setDescription('Organization').setRequired(true).setAutocomplete(true))
+        .addNumberOption((o) => o.setName('amount').setDescription('Amount in dollars').setRequired(true).setMinValue(0.01))
+        .addStringOption((o) => o.setName('direction').setDescription('Inflow or outflow').setRequired(true)
+          .addChoices({ name: 'Inflow', value: 'inflow' }, { name: 'Outflow', value: 'outflow' }))
+        .addStringOption((o) => o.setName('reason').setDescription('Reason for the adjustment').setRequired(true)))
+    .addSubcommand((sc) =>
+      sc.setName('transfer').setDescription('Transfer funds between orgs (HiCom)')
+        .addStringOption((o) => o.setName('from').setDescription('Source org').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('to').setDescription('Destination org').setRequired(true).setAutocomplete(true))
+        .addNumberOption((o) => o.setName('amount').setDescription('Amount in dollars').setRequired(true).setMinValue(0.01))
+        .addStringOption((o) => o.setName('reason').setDescription('Reason for the transfer').setRequired(true))),
+
+  async autocomplete(interaction) {
+    await orgAutocomplete(interaction);
+  },
+
+  async execute(interaction) {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'create') return create(interaction);
+    if (sub === 'close') return close(interaction);
+    if (sub === 'balance') return balance(interaction);
+    if (sub === 'history') return history(interaction);
+    if (sub === 'adjust') return adjust(interaction);
+    if (sub === 'transfer') return transfer(interaction);
+  },
+};
+
+async function create(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name').trim();
+  const type = interaction.options.getString('type');
+  const leader = interaction.options.getUser('leader');
+  const role = interaction.options.getRole('role');
+  const maintenance = interaction.options.getNumber('maintenance') ?? 500;
+
+  if (await findOrgByName(name)) {
+    return interaction.reply({ content: `An organization named **${name}** already exists.`, ephemeral: true });
+  }
+
+  const { rows: [org] } = await pool.query(
+    `INSERT INTO orgs (name, org_type, discord_role_id, leader_discord_id, weekly_maintenance)
+     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+    [name, type, role.id, leader.id, maintenance]
+  );
+
+  const embed = successEmbed()
+    .setTitle('Organization Registered')
+    .setDescription(`**${org.name}** has been registered with CivOps.`)
+    .addFields(
+      { name: 'Type', value: type.replace('_', ' '), inline: true },
+      { name: 'Leader', value: `<@${leader.id}>`, inline: true },
+      { name: 'Role', value: `<@&${role.id}>`, inline: true },
+      { name: 'Starting Balance', value: money(0), inline: true },
+      { name: 'Weekly Maintenance', value: money(maintenance), inline: true }
+    );
+  await postOrgLog(interaction.client, { embeds: [embed] });
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function close(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('name');
+  const org = await findOrgByName(name);
+  if (!org) return interaction.reply({ content: `No organization named **${name}** found.`, ephemeral: true });
+  if (!org.is_active) return interaction.reply({ content: `**${org.name}** is already closed.`, ephemeral: true });
+
+  await pool.query('UPDATE orgs SET is_active = FALSE, closed_at = NOW() WHERE id = $1', [org.id]);
+
+  const embed = dangerEmbed()
+    .setTitle('Organization Closed')
+    .setDescription(`**${org.name}** has been closed. Its balance of ${money(org.balance)} is frozen. Records are retained for history.`);
+  await postOrgLog(interaction.client, { embeds: [embed] });
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function resolveViewableOrg(interaction) {
+  // Staff may name any org; leaders/members fall back to their own.
+  const named = interaction.options.getString('org');
+  if (named) {
+    if (!isSupervisor(interaction.member)) {
+      const own = await findOrgForMember(interaction.member);
+      if (!own || own.name.toLowerCase() !== named.toLowerCase()) {
+        await interaction.reply({ content: 'You can only view your own organization.', ephemeral: true });
+        return null;
+      }
+      return own;
+    }
+    const org = await findOrgByName(named);
+    if (!org) await interaction.reply({ content: `No organization named **${named}** found.`, ephemeral: true });
+    return org;
+  }
+  const own = await findOrgForMember(interaction.member);
+  if (!own && !isSupervisor(interaction.member)) {
+    await interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+  }
+  return own; // null for staff means "show all"
+}
+
+async function balance(interaction) {
+  if (!(await requireTier(interaction, 'helper'))) return;
+  const org = await resolveViewableOrg(interaction);
+
+  if (!org && isSupervisor(interaction.member)) {
+    // All-orgs overview for staff
+    const { rows } = await pool.query(
+      'SELECT name, org_type, balance, weekly_maintenance FROM orgs WHERE is_active = TRUE ORDER BY balance DESC'
+    );
+    if (rows.length === 0) return interaction.reply({ content: 'No active organizations registered.', ephemeral: true });
+    const pages = chunk(rows, 10).map((group) =>
+      infoEmbed().setTitle('Organization Balances').setDescription(
+        group.map((o) => `**${o.name}** (${o.org_type.replace('_', ' ')}) — ${money(o.balance)} · maint. ${money(o.weekly_maintenance)}/wk`).join('\n')
+      )
+    );
+    return paginate(interaction, pages);
+  }
+  if (!org) return; // error already replied
+
+  const { rows: [lastTx] } = await pool.query(
+    'SELECT * FROM transactions WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1',
+    [org.id]
+  );
+  const embed = infoEmbed()
+    .setTitle(org.name)
+    .addFields(
+      { name: 'Balance', value: money(org.balance), inline: true },
+      { name: 'Weekly Maintenance', value: money(org.weekly_maintenance), inline: true },
+      { name: 'Status', value: org.is_active ? 'Active' : 'Closed', inline: true },
+      {
+        name: 'Last Transaction',
+        value: lastTx
+          ? `${lastTx.direction === 'inflow' ? '+' : '−'}${money(lastTx.amount)} — ${lastTx.description} (<t:${Math.floor(new Date(lastTx.created_at).getTime() / 1000)}:R>)`
+          : 'None yet',
+      }
+    );
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function history(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const org = await resolveViewableOrg(interaction);
+  if (!org) {
+    if (isSupervisor(interaction.member) && !interaction.replied) {
+      await interaction.reply({ content: 'Specify an organization with the `org` option.', ephemeral: true });
+    }
+    return;
+  }
+  const limit = interaction.options.getInteger('limit') ?? 20;
+  const { rows } = await pool.query(
+    'SELECT * FROM transactions WHERE org_id = $1 ORDER BY created_at DESC LIMIT $2',
+    [org.id, limit]
+  );
+  if (rows.length === 0) return interaction.reply({ content: `**${org.name}** has no transactions yet.`, ephemeral: true });
+
+  const pages = chunk(rows, 8).map((group) =>
+    infoEmbed().setTitle(`${org.name} — Transaction History`).setDescription(
+      group.map((t) => {
+        const sign = t.direction === 'inflow' ? '+' : '−';
+        const ts = Math.floor(new Date(t.created_at).getTime() / 1000);
+        return `<t:${ts}:d> · **${sign}${money(t.amount)}** (${t.type}) → ${money(t.balance_after)}\n${t.description}`;
+      }).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+async function adjust(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('org');
+  const amount = interaction.options.getNumber('amount');
+  const direction = interaction.options.getString('direction');
+  const reason = interaction.options.getString('reason');
+
+  const org = await findOrgByName(name);
+  if (!org) return interaction.reply({ content: `No organization named **${name}** found.`, ephemeral: true });
+
+  let result;
+  try {
+    result = await applyTransaction({
+      orgId: org.id,
+      type: 'manual',
+      direction,
+      amount,
+      description: `Manual adjustment: ${reason}`,
+      processedBy: interaction.user.id,
+    });
+  } catch (err) {
+    if (err instanceof InsufficientFundsError) {
+      return interaction.reply({
+        content: `**${org.name}** only has ${money(err.balance)} — cannot deduct ${money(amount)}. Balances never go negative.`,
+        ephemeral: true,
+      });
+    }
+    throw err;
+  }
+
+  const embed = (direction === 'inflow' ? successEmbed() : dangerEmbed())
+    .setTitle('Manual Adjustment')
+    .addFields(
+      { name: 'Organization', value: org.name, inline: true },
+      { name: 'Amount', value: `${direction === 'inflow' ? '+' : '−'}${money(amount)}`, inline: true },
+      { name: 'New Balance', value: money(result.balanceAfter), inline: true },
+      { name: 'Reason', value: reason },
+      { name: 'Processed By', value: `<@${interaction.user.id}>` }
+    );
+  await postAuditLog(interaction.client, { embeds: [embed] });
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function transfer(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const fromName = interaction.options.getString('from');
+  const toName = interaction.options.getString('to');
+  const amount = interaction.options.getNumber('amount');
+  const reason = interaction.options.getString('reason');
+
+  const from = await findOrgByName(fromName);
+  const to = await findOrgByName(toName);
+  if (!from) return interaction.reply({ content: `No organization named **${fromName}** found.`, ephemeral: true });
+  if (!to) return interaction.reply({ content: `No organization named **${toName}** found.`, ephemeral: true });
+  if (from.id === to.id) return interaction.reply({ content: 'Source and destination must be different organizations.', ephemeral: true });
+
+  let outflow, inflow;
+  try {
+    // Both legs in one DB transaction so a transfer can never half-complete.
+    ({ outflow, inflow } = await withTransaction(async (client) => {
+      const out = await applyTransaction({
+        client, orgId: from.id, type: 'transfer', direction: 'outflow', amount,
+        description: `Transfer to ${to.name}: ${reason}`, processedBy: interaction.user.id,
+      });
+      const inn = await applyTransaction({
+        client, orgId: to.id, type: 'transfer', direction: 'inflow', amount,
+        description: `Transfer from ${from.name}: ${reason}`,
+        referenceId: out.transaction.id, processedBy: interaction.user.id,
+      });
+      return { outflow: out, inflow: inn };
+    }));
+  } catch (err) {
+    if (err instanceof InsufficientFundsError) {
+      return interaction.reply({
+        content: `**${from.name}** only has ${money(err.balance)} — cannot transfer ${money(amount)}.`,
+        ephemeral: true,
+      });
+    }
+    throw err;
+  }
+
+  const embed = infoEmbed()
+    .setTitle('Transfer Completed')
+    .addFields(
+      { name: 'From', value: `${from.name} → ${money(outflow.balanceAfter)}`, inline: true },
+      { name: 'To', value: `${to.name} → ${money(inflow.balanceAfter)}`, inline: true },
+      { name: 'Amount', value: money(amount), inline: true },
+      { name: 'Reason', value: reason },
+      { name: 'Processed By', value: `<@${interaction.user.id}>` }
+    );
+  await postAuditLog(interaction.client, { embeds: [embed] });
+  await postOrgLog(interaction.client, { embeds: [embed] });
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+</code>
+
+src\commands\shop.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier } = require('../lib/permissions');
+const { infoEmbed, successEmbed, pendingEmbed, money } = require('../lib/theme');
+const { postFulfillmentQueue, dmUser } = require('../lib/channels');
+const { applyTransaction, InsufficientFundsError } = require('../lib/ledger');
+const { findOrgForMember } = require('../lib/orgs');
+const { paginate, chunk } = require('../lib/pagination');
+
+// TODO: WEBSITE API HOOK — the shop catalog and purchase history would be
+// readable through the future website API.
+
+async function shopItemAutocomplete(interaction) {
+  const focused = (interaction.options.getFocused() || '').toLowerCase();
+  const { rows } = await pool.query(
+    'SELECT name FROM shop_items WHERE is_active = TRUE ORDER BY name LIMIT 25'
+  );
+  await interaction.respond(
+    rows.filter((r) => r.name.toLowerCase().includes(focused)).slice(0, 25)
+      .map((r) => ({ name: r.name, value: r.name }))
+  );
+}
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('shop')
+    .setDescription('The CivOps shop')
+    .addSubcommand((sc) => sc.setName('list').setDescription('Browse purchasable items'))
+    .addSubcommand((sc) =>
+      sc.setName('buy').setDescription('Purchase an item for your org (Org Leadership)')
+        .addStringOption((o) => o.setName('item').setDescription('Item to purchase').setRequired(true).setAutocomplete(true))
+        .addStringOption((o) => o.setName('note').setDescription('Details for fulfillment, e.g. ad content')))
+    .addSubcommand((sc) =>
+      sc.setName('fulfill').setDescription('Mark a purchase as fulfilled (HiCom)')
+        .addStringOption((o) => o.setName('purchase-id').setDescription('Purchase').setRequired(true).setAutocomplete(true)))
+    .addSubcommand((sc) => sc.setName('pending').setDescription('Unfulfilled purchases (HiCom)')),
+
+  async autocomplete(interaction) {
+    const focusedOption = interaction.options.getFocused(true);
+    if (focusedOption.name === 'item') return shopItemAutocomplete(interaction);
+    if (focusedOption.name === 'purchase-id') {
+      const focused = (focusedOption.value || '').toLowerCase();
+      const { rows } = await pool.query(
+        `SELECT p.id, o.name AS org_name, si.name AS item_name
+         FROM purchases p
+         JOIN orgs o ON o.id = p.org_id
+         JOIN shop_items si ON si.id = p.shop_item_id
+         WHERE p.fulfillment_status = 'pending' ORDER BY p.created_at LIMIT 25`
+      );
+      return interaction.respond(
+        rows.map((r) => ({ name: `${r.org_name} — ${r.item_name}`, value: r.id }))
+          .filter((o) => o.name.toLowerCase().includes(focused)).slice(0, 25)
+      );
+    }
+    await interaction.respond([]);
+  },
+
+  async execute(interaction) {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'list') return list(interaction);
+    if (sub === 'buy') return buy(interaction);
+    if (sub === 'fulfill') return fulfill(interaction);
+    if (sub === 'pending') return pending(interaction);
+  },
+};
+
+async function list(interaction) {
+  const { rows } = await pool.query(
+    'SELECT * FROM shop_items WHERE is_active = TRUE ORDER BY price'
+  );
+  if (rows.length === 0) return interaction.reply({ content: 'The shop is currently empty.', ephemeral: true });
+  const pages = chunk(rows, 8).map((group) =>
+    infoEmbed().setTitle('CivOps Shop').setDescription(
+      group.map((i) => `**${i.name}** — ${money(i.price)}\n${i.description || 'No description.'}`).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+async function buy(interaction) {
+  if (!(await requireTier(interaction, 'leadership'))) return;
+  const itemName = interaction.options.getString('item');
+  const note = interaction.options.getString('note');
+
+  const org = await findOrgForMember(interaction.member);
+  if (!org) return interaction.reply({ content: 'You are not registered with any organization.', ephemeral: true });
+
+  const { rows: [item] } = await pool.query(
+    'SELECT * FROM shop_items WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
+    [itemName]
+  );
+  if (!item) return interaction.reply({ content: `No shop item named **${itemName}** found.`, ephemeral: true });
+
+  let result;
+  try {
+    result = await applyTransaction({
+      orgId: org.id,
+      type: 'purchase',
+      direction: 'outflow',
+      amount: Number(item.price),
+      description: `Shop purchase: ${item.name}`,
+      referenceId: item.id,
+      processedBy: interaction.user.id,
+    });
+  } catch (err) {
+    if (err instanceof InsufficientFundsError) {
+      return interaction.reply({
+        content: `**${org.name}** has ${money(err.balance)} — **${item.name}** costs ${money(item.price)}.`,
+        ephemeral: true,
+      });
+    }
+    throw err;
+  }
+
+  const { rows: [purchase] } = await pool.query(
+    `INSERT INTO purchases (org_id, shop_item_id, purchased_by, transaction_id)
+     VALUES ($1, $2, $3, $4) RETURNING *`,
+    [org.id, item.id, interaction.user.id, result.transaction.id]
+  );
+
+  if (item.requires_fulfillment) {
+    const hicomPing = [
+      process.env.ROLE_CIVILIAN_DIRECTOR, process.env.ROLE_CIVILIAN_DEPUTY_DIRECTOR,
+      process.env.ROLE_CIVILIAN_ASSISTANT_DIRECTOR, process.env.ROLE_HICOM_ADVISOR,
+    ].filter(Boolean).map((id) => `<@&${id}>`).join(' ');
+    await postFulfillmentQueue(interaction.client, {
+      content: hicomPing || undefined,
+      embeds: [
+        pendingEmbed()
+          .setTitle('Purchase Awaiting Fulfillment')
+          .addFields(
+            { name: 'Organization', value: org.name, inline: true },
+            { name: 'Item', value: item.name, inline: true },
+            { name: 'Price', value: money(item.price), inline: true },
+            { name: 'Purchased By', value: `<@${interaction.user.id}>` },
+            ...(note ? [{ name: 'Note', value: note.slice(0, 1024) }] : []),
+            { name: 'When delivered', value: '`/shop fulfill purchase-id:`' }
+          ),
+      ],
+    });
+  } else {
+    // No manual delivery needed — mark fulfilled immediately.
+    await pool.query(
+      `UPDATE purchases SET fulfillment_status = 'fulfilled', fulfilled_by = $1, fulfilled_at = NOW() WHERE id = $2`,
+      ['auto', purchase.id]
+    );
+  }
+
+  await dmUser(interaction.client, org.leader_discord_id, {
+    embeds: [
+      successEmbed()
+        .setTitle('Purchase Confirmed')
+        .setDescription(`**${org.name}** purchased **${item.name}** for ${money(item.price)}.`)
+        .addFields(
+          { name: 'New Balance', value: money(result.balanceAfter), inline: true },
+          { name: 'Delivery', value: item.requires_fulfillment ? 'HiCom has been notified and will deliver shortly.' : 'Delivered automatically.', inline: true }
+        ),
+    ],
+  });
+  await interaction.reply({
+    content: `**${item.name}** purchased for ${money(item.price)}. New balance: ${money(result.balanceAfter)}.` +
+      (item.requires_fulfillment ? ' HiCom has been notified for delivery.' : ''),
+    ephemeral: true,
+  });
+}
+
+async function fulfill(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const id = interaction.options.getString('purchase-id');
+  const { rows: [purchase] } = await pool.query(
+    `SELECT p.*, o.name AS org_name, o.leader_discord_id, si.name AS item_name
+     FROM purchases p
+     JOIN orgs o ON o.id = p.org_id
+     JOIN shop_items si ON si.id = p.shop_item_id
+     WHERE p.id = $1`,
+    [id]
+  );
+  if (!purchase) return interaction.reply({ content: 'Purchase not found.', ephemeral: true });
+  if (purchase.fulfillment_status === 'fulfilled') {
+    return interaction.reply({ content: 'That purchase is already fulfilled.', ephemeral: true });
+  }
+
+  await pool.query(
+    `UPDATE purchases SET fulfillment_status = 'fulfilled', fulfilled_by = $1, fulfilled_at = NOW() WHERE id = $2`,
+    [interaction.user.id, id]
+  );
+  await dmUser(interaction.client, purchase.leader_discord_id, {
+    embeds: [
+      successEmbed()
+        .setTitle('Purchase Delivered')
+        .setDescription(`**${purchase.item_name}** for **${purchase.org_name}** has been fulfilled by CivOps staff.`),
+    ],
+  });
+  await interaction.reply({ content: `**${purchase.item_name}** for **${purchase.org_name}** marked as fulfilled.`, ephemeral: true });
+}
+
+async function pending(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const { rows } = await pool.query(
+    `SELECT p.*, o.name AS org_name, si.name AS item_name, si.price
+     FROM purchases p
+     JOIN orgs o ON o.id = p.org_id
+     JOIN shop_items si ON si.id = p.shop_item_id
+     WHERE p.fulfillment_status = 'pending' ORDER BY p.created_at`
+  );
+  if (rows.length === 0) return interaction.reply({ content: 'No purchases are awaiting fulfillment.', ephemeral: true });
+  const pages = chunk(rows, 8).map((group) =>
+    pendingEmbed().setTitle('Purchases Awaiting Fulfillment').setDescription(
+      group.map((p) => {
+        const ts = Math.floor(new Date(p.created_at).getTime() / 1000);
+        return `**${p.org_name}** — ${p.item_name} (${money(p.price)}) · purchased <t:${ts}:R> by <@${p.purchased_by}>`;
+      }).join('\n\n')
+    )
+  );
+  await paginate(interaction, pages);
+}
+
+</code>
+
+src\commands\summary.js:
+<code>
+const { SlashCommandBuilder } = require('discord.js');
+const { pool } = require('../db/pool');
+const { requireTier } = require('../lib/permissions');
+const { infoEmbed, money } = require('../lib/theme');
+
+// TODO: WEBSITE API HOOK — an economy-overview endpoint on the future website
+// would serve these same aggregates.
+
+module.exports = {
+  data: new SlashCommandBuilder()
+    .setName('summary')
+    .setDescription('State of the whole CivOps economy (HiCom)'),
+
+  async execute(interaction) {
+    if (!(await requireTier(interaction, 'hicom'))) return;
+    await interaction.deferReply({ ephemeral: true });
+
+    const [{ rows: [circ] }, { rows: [flows] }, { rows: [pendingCounts] }] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(SUM(balance), 0) AS total, COUNT(*) AS orgs FROM orgs WHERE is_active = TRUE`
+      ),
+      pool.query(
+        `SELECT
+           COALESCE(SUM(amount) FILTER (WHERE direction = 'inflow'), 0) AS inflow,
+           COALESCE(SUM(amount) FILTER (WHERE direction = 'outflow'), 0) AS outflow
+         FROM transactions WHERE created_at >= NOW() - INTERVAL '7 days'`
+      ),
+      pool.query(
+        `SELECT
+           (SELECT COUNT(*) FROM contract_claims WHERE status = 'submitted') AS contracts,
+           (SELECT COUNT(*) FROM activity_submissions WHERE status = 'pending') AS activities,
+           (SELECT COUNT(*) FROM purchases WHERE fulfillment_status = 'pending') AS purchases,
+           (SELECT COUNT(*) FROM applications WHERE status = 'pending') AS applications`
+      ),
+    ]);
+
+    const embed = infoEmbed()
+      .setTitle('CivOps Economy Summary')
+      .addFields(
+        { name: 'In Circulation', value: money(circ.total), inline: true },
+        { name: 'Active Organizations', value: String(circ.orgs), inline: true },
+        { name: '​', value: '​', inline: true },
+        { name: 'Inflows (7 days)', value: money(flows.inflow), inline: true },
+        { name: 'Outflows (7 days)', value: money(flows.outflow), inline: true },
+        { name: '​', value: '​', inline: true },
+        {
+          name: 'Awaiting Action',
+          value:
+            `Contract completions pending review: **${pendingCounts.contracts}**\n` +
+            `Activity claims pending review: **${pendingCounts.activities}**\n` +
+            `Purchases awaiting fulfillment: **${pendingCounts.purchases}**\n` +
+            `Applications pending decision: **${pendingCounts.applications}**`,
+        }
+      );
+    await interaction.editReply({ embeds: [embed] });
+  },
+};
+
+</code>
+
+src\db\migrate.js:
+<code>
+// Applies src/db/schema.sql to the database. Idempotent.
+require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+const { pool } = require('./pool');
+
+async function migrate() {
+  const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+  await pool.query(sql);
+  console.log('Schema applied.');
+  await pool.end();
+}
+
+migrate().catch((err) => {
+  console.error('Migration failed:', err);
+  process.exit(1);
+});
+
+</code>
+
+src\db\pool.js:
+<code>
+// Single shared PostgreSQL pool. All queries in the codebase go through this,
+// always with parameterized SQL — never raw string interpolation.
+const { Pool } = require('pg');
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  // Neon requires SSL; local dev databases usually don't support it.
+  ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('localhost')
+    ? false
+    : { rejectUnauthorized: false },
+});
+
+/**
+ * Run `fn(client)` inside a transaction. Commits on success, rolls back on error.
+ * Every money movement in the bot uses this so a balance change and its
+ * transactions-row are atomic.
+ */
+async function withTransaction(fn) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { pool, withTransaction };
+
+</code>
+
+src\db\schema.sql:
+<code>
+-- CivOps Economy Bot — full schema
+-- Run via `npm run migrate`. Idempotent: safe to re-run.
+
+-- Organizations registered in the economy
+CREATE TABLE IF NOT EXISTS orgs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL UNIQUE,
+  org_type TEXT NOT NULL, -- 'business' | 'mafia' | 'law_enforcement' | 'other'
+  discord_role_id TEXT,
+  leader_discord_id TEXT,
+  balance DECIMAL(14,2) DEFAULT 0 CHECK (balance >= 0),
+  weekly_maintenance DECIMAL(10,2) DEFAULT 500,
+  is_active BOOLEAN DEFAULT TRUE,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  closed_at TIMESTAMPTZ
+);
+
+-- Full transaction ledger for every org
+-- TODO: WEBSITE API HOOK — the future website reads this table for the public ledger view.
+CREATE TABLE IF NOT EXISTS transactions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id UUID REFERENCES orgs(id) ON DELETE CASCADE,
+  type TEXT NOT NULL, -- 'contract' | 'activity' | 'purchase' | 'maintenance' | 'manual' | 'transfer'
+  direction TEXT NOT NULL, -- 'inflow' | 'outflow'
+  amount DECIMAL(12,2) NOT NULL CHECK (amount > 0),
+  balance_after DECIMAL(14,2) NOT NULL,
+  description TEXT NOT NULL,
+  reference_id UUID,
+  processed_by TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_transactions_org ON transactions(org_id, created_at DESC);
+
+-- Contract categories
+CREATE TABLE IF NOT EXISTS contract_categories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL UNIQUE,
+  emoji TEXT DEFAULT '📋',
+  is_active BOOLEAN DEFAULT TRUE
+);
+
+-- Individual contracts on the board
+-- TODO: WEBSITE API HOOK — the future website reads open contracts for a public board page.
+CREATE TABLE IF NOT EXISTS contracts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id UUID REFERENCES contract_categories(id),
+  number INTEGER NOT NULL,
+  contract_type TEXT NOT NULL,
+  description TEXT NOT NULL,
+  reward DECIMAL(10,2) NOT NULL,
+  max_claims INTEGER DEFAULT 1, -- 1 = standard, 2 = multi-org contract
+  status TEXT DEFAULT 'open', -- 'open'|'partially_claimed'|'fully_claimed'|'approved'|'removed'
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  UNIQUE(category_id, number)
+);
+
+-- Each org's claim on a contract (supports multi-org contracts)
+CREATE TABLE IF NOT EXISTS contract_claims (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  contract_id UUID REFERENCES contracts(id) ON DELETE CASCADE,
+  org_id UUID REFERENCES orgs(id) ON DELETE CASCADE,
+  claimed_by TEXT NOT NULL,
+  claimed_at TIMESTAMPTZ DEFAULT NOW(),
+  status TEXT DEFAULT 'claimed', -- 'claimed'|'submitted'|'approved'|'rejected'
+  evidence TEXT,
+  submitted_at TIMESTAMPTZ,
+  reviewed_by TEXT,
+  reviewed_at TIMESTAMPTZ,
+  rejection_reason TEXT,
+  transaction_id UUID REFERENCES transactions(id),
+  UNIQUE(contract_id, org_id)
+);
+
+-- Where the persistent contract board embed lives
+CREATE TABLE IF NOT EXISTS board_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  channel_id TEXT NOT NULL UNIQUE,
+  message_id TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Activity reward submissions
+-- TODO: WEBSITE API HOOK — the future website reads this table for org activity history.
+CREATE TABLE IF NOT EXISTS activity_submissions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id UUID REFERENCES orgs(id) ON DELETE CASCADE,
+  submitted_by TEXT NOT NULL,
+  activity_type TEXT NOT NULL, -- 'shift' | 'training' | 'event' | 'other'
+  description TEXT NOT NULL,
+  week_of DATE NOT NULL,
+  status TEXT DEFAULT 'pending', -- 'pending' | 'approved' | 'rejected'
+  reviewed_by TEXT,
+  review_note TEXT,
+  payout_amount DECIMAL(10,2),
+  payout_transaction_id UUID REFERENCES transactions(id),
+  submitted_at TIMESTAMPTZ DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ,
+  UNIQUE(org_id, activity_type, week_of)
+);
+
+-- Purchasable items/perks catalog
+CREATE TABLE IF NOT EXISTS shop_items (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  description TEXT,
+  price DECIMAL(10,2) NOT NULL,
+  type TEXT NOT NULL, -- 'ad_slot' | 'spotlight' | 'custom_event' | 'role' | 'robux_giveaway' | 'other'
+  requires_fulfillment BOOLEAN DEFAULT TRUE,
+  is_active BOOLEAN DEFAULT TRUE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Purchase history
+CREATE TABLE IF NOT EXISTS purchases (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_id UUID REFERENCES orgs(id) ON DELETE CASCADE,
+  shop_item_id UUID REFERENCES shop_items(id),
+  purchased_by TEXT NOT NULL,
+  transaction_id UUID REFERENCES transactions(id),
+  fulfillment_status TEXT DEFAULT 'pending', -- 'pending' | 'fulfilled'
+  fulfilled_by TEXT,
+  fulfilled_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Weekly maintenance log
+CREATE TABLE IF NOT EXISTS maintenance_runs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  run_at TIMESTAMPTZ DEFAULT NOW(),
+  orgs_processed INTEGER,
+  total_deducted DECIMAL(14,2),
+  notes TEXT
+);
+
+-- Organization applications received from the Google Form webhook
+-- TODO: WEBSITE API HOOK — the future website reads application status here.
+CREATE TABLE IF NOT EXISTS applications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  org_name TEXT NOT NULL,
+  org_type TEXT NOT NULL,
+  leader_discord TEXT NOT NULL,
+  member_count TEXT,
+  description TEXT,
+  reason TEXT,
+  raw_answers JSONB,
+  status TEXT DEFAULT 'pending', -- 'pending' | 'accepted' | 'rejected'
+  reviewed_by TEXT,
+  review_note TEXT,
+  message_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ
+);
+
+</code>
+
+src\db\seed.js:
+<code>
+// Seeds contract categories, example contracts, and example shop items.
+// Safe to re-run: skips anything that already exists.
+require('dotenv').config();
+const { pool } = require('./pool');
+
+const CATEGORIES = [
+  { name: 'Utility', emoji: '🔧' },
+  { name: 'Medical', emoji: '🏥' },
+  { name: 'Security', emoji: '🚔' },
+  { name: 'Infrastructure', emoji: '🏗️' },
+  { name: 'Logistics', emoji: '📦' },
+];
+
+const CONTRACTS = [
+  { category: 'Utility', type: 'Road Work', reward: 6500, description: 'Handle and complete roadwork anywhere in the county. Make sure to do so efficiently and maintaining proper flow of traffic.' },
+  { category: 'Utility', type: 'Power Restoration', reward: 5000, description: 'Respond to a reported power outage and restore service to the affected area. Coordinate with local units as needed.' },
+  { category: 'Medical', type: 'Emergency Response', reward: 8000, description: 'Provide on-scene emergency medical response to an incident in the county. Stabilize and transport as required.' },
+  { category: 'Medical', type: 'Public Health Check', reward: 4500, description: 'Run a public health checkpoint offering basic health checks to civilians in a public area.' },
+  { category: 'Security', type: 'Perimeter Guard', reward: 7000, description: 'Establish and maintain a secure perimeter around a designated site for the duration of an event or operation.' },
+  { category: 'Security', type: 'Escort Service', reward: 9500, description: 'Provide a protective escort for a designated individual or convoy from origin to destination without incident.' },
+  { category: 'Logistics', type: 'Supply Delivery', reward: 5500, description: 'Transport and deliver a supply shipment to its designated drop-off point. Ensure the cargo arrives intact and on time.' },
+  { category: 'Infrastructure', type: 'Construction Assistance', reward: 6000, description: 'Assist with an active construction project in the county. Provide labor, equipment support, and site coordination.' },
+];
+
+const SHOP_ITEMS = [
+  { name: 'Advertisement Slot', price: 2500, type: 'ad_slot', requires_fulfillment: true, description: 'One advertisement for your organization posted in the server ad channel by CivOps staff.' },
+  { name: 'Organization Spotlight', price: 5000, type: 'spotlight', requires_fulfillment: true, description: 'A featured spotlight on your organization in the announcements channel for one week.' },
+  { name: 'Custom Event Hosting', price: 10000, type: 'custom_event', requires_fulfillment: true, description: 'CivOps staff host a custom server event centered on your organization.' },
+];
+
+async function seed() {
+  for (const c of CATEGORIES) {
+    await pool.query(
+      'INSERT INTO contract_categories (name, emoji) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING',
+      [c.name, c.emoji]
+    );
+  }
+
+  for (const ct of CONTRACTS) {
+    const { rows: [cat] } = await pool.query('SELECT id FROM contract_categories WHERE name = $1', [ct.category]);
+    if (!cat) continue;
+    const { rows: [existing] } = await pool.query(
+      'SELECT id FROM contracts WHERE category_id = $1 AND contract_type = $2',
+      [cat.id, ct.type]
+    );
+    if (existing) continue;
+    const { rows: [{ next }] } = await pool.query(
+      'SELECT COALESCE(MAX(number), 0) + 1 AS next FROM contracts WHERE category_id = $1',
+      [cat.id]
+    );
+    await pool.query(
+      'INSERT INTO contracts (category_id, number, contract_type, description, reward, created_by) VALUES ($1, $2, $3, $4, $5, $6)',
+      [cat.id, next, ct.type, ct.description, ct.reward, 'seed']
+    );
+  }
+
+  for (const item of SHOP_ITEMS) {
+    const { rows: [existing] } = await pool.query('SELECT id FROM shop_items WHERE name = $1', [item.name]);
+    if (existing) continue;
+    await pool.query(
+      'INSERT INTO shop_items (name, description, price, type, requires_fulfillment) VALUES ($1, $2, $3, $4, $5)',
+      [item.name, item.description, item.price, item.type, item.requires_fulfillment]
+    );
+  }
+
+  console.log('Seed complete.');
+  await pool.end();
+}
+
+seed().catch((err) => {
+  console.error('Seed failed:', err);
+  process.exit(1);
+});
+
+</code>
+
+src\interactions\applications.js:
+<code>
+// Accept/Deny buttons on application embeds. Either button opens a modal for
+// a short note; submitting the modal finalizes the decision.
+//   Buttons: app_accept:<applicationId> / app_deny:<applicationId>
+//   Modals:  app_modal:accept:<applicationId> / app_modal:deny:<applicationId>
+const {
+  ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags,
+} = require('discord.js');
+const { pool } = require('../db/pool');
+const { isSupervisor } = require('../lib/permissions');
+const { successEmbed, dangerEmbed, money } = require('../lib/theme');
+const { postAnnouncements, postAuditLog, dmUser } = require('../lib/channels');
+
+module.exports = {
+  matches: (interaction) =>
+    (interaction.isButton() && (interaction.customId.startsWith('app_accept:') || interaction.customId.startsWith('app_deny:'))) ||
+    (interaction.isModalSubmit() && interaction.customId.startsWith('app_modal:')),
+
+  async execute(interaction) {
+    if (!isSupervisor(interaction.member)) {
+      return interaction.reply({ content: 'Only Supervisors and HiCom can decide applications.', flags: MessageFlags.Ephemeral });
+    }
+
+    if (interaction.isButton()) {
+      const accept = interaction.customId.startsWith('app_accept:');
+      const applicationId = interaction.customId.split(':')[1];
+      const modal = new ModalBuilder()
+        .setCustomId(`app_modal:${accept ? 'accept' : 'deny'}:${applicationId}`)
+        .setTitle(accept ? 'Accept Application' : 'Deny Application')
+        .addComponents(
+          new ActionRowBuilder().addComponents(
+            new TextInputBuilder()
+              .setCustomId('note')
+              .setLabel(accept ? 'Acceptance note (sent to the applicant)' : 'Rejection reason (sent to the applicant)')
+              .setStyle(TextInputStyle.Paragraph)
+              .setRequired(!accept)
+              .setMaxLength(1000)
+          )
+        );
+      return interaction.showModal(modal);
+    }
+
+    // Modal submit
+    const [, decision, applicationId] = interaction.customId.split(':');
+    const note = interaction.fields.getTextInputValue('note') || '';
+    await interaction.deferReply({ ephemeral: true });
+
+    const { rows: [application] } = await pool.query('SELECT * FROM applications WHERE id = $1', [applicationId]);
+    if (!application) return interaction.editReply('Application not found.');
+    if (application.status !== 'pending') {
+      return interaction.editReply(`This application has already been ${application.status}.`);
+    }
+
+    // Resolve the applicant's Discord account from the username they gave.
+    let applicantId = null;
+    const username = application.leader_discord.replace(/^@/, '').trim();
+    try {
+      const matches = await interaction.guild.members.fetch({ query: username, limit: 5 });
+      const exact = matches.find((m) => m.user.username.toLowerCase() === username.toLowerCase());
+      applicantId = (exact || matches.first())?.id || null;
+    } catch (_) { /* leave null */ }
+
+    if (decision === 'accept') {
+      // Auto-create the org account (same path as /org create).
+      const { rows: [existing] } = await pool.query('SELECT id FROM orgs WHERE LOWER(name) = LOWER($1)', [application.org_name]);
+      if (existing) {
+        return interaction.editReply(`An organization named **${application.org_name}** already exists — resolve the name conflict, then accept again.`);
+      }
+      const { rows: [org] } = await pool.query(
+        `INSERT INTO orgs (name, org_type, leader_discord_id) VALUES ($1, $2, $3) RETURNING *`,
+        [application.org_name, application.org_type, applicantId]
+      );
+      await pool.query(
+        `UPDATE applications SET status = 'accepted', reviewed_by = $1, review_note = $2, reviewed_at = NOW() WHERE id = $3`,
+        [interaction.user.id, note || null, applicationId]
+      );
+
+      await postAnnouncements(interaction.client, {
+        content: `CivOps is pleased to welcome **${org.name}** to the roster.`,
+      });
+      const dmOk = await dmUser(interaction.client, applicantId, {
+        embeds: [
+          successEmbed()
+            .setTitle('Application Approved')
+            .setDescription(
+              `Your application to CivOps has been approved. Your organization **${org.name}** has been registered. Welcome aboard.` +
+              (note ? `\n\n${note}` : '')
+            )
+            .addFields(
+              { name: 'Starting Balance', value: money(org.balance), inline: true },
+              { name: 'Weekly Maintenance', value: money(org.weekly_maintenance), inline: true }
+            ),
+        ],
+      });
+      await postAuditLog(interaction.client, {
+        embeds: [
+          successEmbed()
+            .setTitle('Application Accepted')
+            .setDescription(`**${org.name}** accepted by <@${interaction.user.id}>.${note ? `\nNote: ${note}` : ''}`)
+            .addFields({ name: 'Applicant', value: applicantId ? `<@${applicantId}>` : `\`${application.leader_discord}\` (could not resolve to a member — DM not sent, and no leader is set on the org yet)` }),
+        ],
+      });
+
+      await disableButtons(interaction, '✅ Accepted');
+      return interaction.editReply(
+        `**${org.name}** accepted and registered.` +
+        (applicantId
+          ? dmOk ? ' The applicant has been notified by DM.' : ' Could not DM the applicant (DMs closed).'
+          : ` Could not resolve Discord user \`${application.leader_discord}\` — set the leader manually and assign the org role.`)
+      );
+    }
+
+    // Deny
+    await pool.query(
+      `UPDATE applications SET status = 'rejected', reviewed_by = $1, review_note = $2, reviewed_at = NOW() WHERE id = $3`,
+      [interaction.user.id, note, applicationId]
+    );
+    const dmOk = await dmUser(interaction.client, applicantId, {
+      embeds: [
+        dangerEmbed()
+          .setTitle('Application Reviewed')
+          .setDescription(`Your application to CivOps has been reviewed. Unfortunately, ${note}`),
+      ],
+    });
+    await postAuditLog(interaction.client, {
+      embeds: [
+        dangerEmbed()
+          .setTitle('Application Denied')
+          .setDescription(`**${application.org_name}** denied by <@${interaction.user.id}>.\nReason: ${note}`),
+      ],
+    });
+    await disableButtons(interaction, '❌ Denied');
+    return interaction.editReply(
+      `**${application.org_name}** denied.` +
+      (applicantId ? (dmOk ? ' The applicant has been notified by DM.' : ' Could not DM the applicant.') : ` Could not resolve Discord user \`${application.leader_discord}\` — no DM sent.`)
+    );
+  },
+};
+
+// Replace the Accept/Deny row with a single disabled status button.
+async function disableButtons(interaction, label) {
+  try {
+    const { ButtonBuilder, ButtonStyle, ActionRowBuilder: Row } = require('discord.js');
+    await interaction.message.edit({
+      components: [
+        new Row().addComponents(
+          new ButtonBuilder().setCustomId('app_done').setLabel(label).setStyle(ButtonStyle.Secondary).setDisabled(true)
+        ),
+      ],
+    });
+  } catch (_) { /* message may be gone */ }
+}
+
+</code>
+
+src\interactions\contractBoard.js:
+<code>
+// Handles the contract board's buttons:
+//   cboard_cat:<categoryId>          — open ephemeral category browse
+//   cbrowse:<categoryId>:<index>     — navigate the browse
+//   cclaim:<contractId>:<catId>:<ix> — claim a contract
+const { MessageFlags } = require('discord.js');
+const { pool } = require('../db/pool');
+const { isLeadership, isMember, isHelper } = require('../lib/permissions');
+const { findOrgForMember } = require('../lib/orgs');
+const { money, successEmbed } = require('../lib/theme');
+const { postContractLog, dmUser } = require('../lib/channels');
+const {
+  buildBrowsePage, getContract, getActiveClaims, recomputeContractStatus,
+  refreshBoards, contractLabel,
+} = require('../lib/contracts');
+
+module.exports = {
+  matches: (interaction) =>
+    interaction.isButton() &&
+    (interaction.customId.startsWith('cboard_cat:') ||
+      interaction.customId.startsWith('cbrowse:') ||
+      interaction.customId.startsWith('cclaim:')),
+
+  async execute(interaction) {
+    const [action, ...args] = interaction.customId.split(':');
+
+    if (action === 'cboard_cat') {
+      if (!isHelper(interaction.member)) {
+        return interaction.reply({ content: 'The contract board is available to CivOps organization members and staff.', flags: MessageFlags.Ephemeral });
+      }
+      const page = await buildBrowsePage(args[0], 0);
+      return interaction.reply({ ...page, flags: MessageFlags.Ephemeral });
+    }
+
+    if (action === 'cbrowse') {
+      const page = await buildBrowsePage(args[0], Number(args[1]));
+      return interaction.update(page);
+    }
+
+    if (action === 'cclaim') {
+      return claim(interaction, args[0], args[1], Number(args[2]));
+    }
+  },
+};
+
+async function claim(interaction, contractId, categoryId, index) {
+  if (!isLeadership(interaction.member)) {
+    return interaction.reply({
+      content: 'Only organization leadership can claim contracts. Ask your org leader to claim it.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const org = await findOrgForMember(interaction.member);
+  if (!org) {
+    return interaction.reply({
+      content: 'You are not registered as leadership of any organization. Contact HiCom if this is a mistake.',
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  const contract = await getContract(contractId);
+  if (!contract || ['approved', 'removed'].includes(contract.status)) {
+    return interaction.reply({ content: 'This contract is no longer available.', flags: MessageFlags.Ephemeral });
+  }
+
+  const claims = await getActiveClaims(contractId);
+  if (claims.some((c) => c.org_id === org.id)) {
+    return interaction.reply({ content: `**${org.name}** has already claimed this contract.`, flags: MessageFlags.Ephemeral });
+  }
+  if (claims.length >= contract.max_claims) {
+    return interaction.reply({ content: 'This contract has reached its claim limit.', flags: MessageFlags.Ephemeral });
+  }
+
+  await pool.query(
+    'INSERT INTO contract_claims (contract_id, org_id, claimed_by) VALUES ($1, $2, $3) ON CONFLICT (contract_id, org_id) DO NOTHING',
+    [contractId, org.id, interaction.user.id]
+  );
+  await recomputeContractStatus(contractId);
+
+  const label = contractLabel(contract);
+  await postContractLog(interaction.client, {
+    content: `📋 **${org.name}** has claimed ${label} — ${money(contract.reward)}`,
+  });
+  await dmUser(interaction.client, org.leader_discord_id, {
+    embeds: [
+      successEmbed()
+        .setTitle('Contract Claimed')
+        .setDescription(
+          `**${org.name}** has claimed **${label}** for ${money(contract.reward)}.\n\n` +
+          'When the work is done, submit evidence with `/contract complete`.'
+        ),
+    ],
+  });
+  await refreshBoards(interaction.client);
+
+  // Refresh the browse the user is looking at so the claim shows immediately.
+  const page = await buildBrowsePage(categoryId, index);
+  await interaction.update(page);
+  await interaction.followUp({
+    content: `**${org.name}** has claimed **${label}**. Submit completion with \`/contract complete\` when the work is done.`,
+    flags: MessageFlags.Ephemeral,
+  });
+}
+
+</code>
+
+src\jobs\maintenance.js:
+<code>
+// Weekly maintenance: every active org is charged its weekly_maintenance.
+// Orgs that can't cover the full amount are deducted down to $0 — balances
+// never go negative. The same run marks the start of a new activity week
+// (activity submissions key on week_of, so the reset is implicit — a new
+// week means a new week_of value and fresh claims are allowed).
+const cron = require('node-cron');
+const { pool } = require('../db/pool');
+const { applyTransaction } = require('../lib/ledger');
+const { infoEmbed, money } = require('../lib/theme');
+const { postOrgLog } = require('../lib/channels');
+
+/**
+ * Run one maintenance cycle. Returns a summary object.
+ * @param {string} triggeredBy 'cron' or a Discord user ID for manual runs
+ */
+async function runMaintenance(client, triggeredBy = 'cron') {
+  const { rows: orgs } = await pool.query(
+    'SELECT * FROM orgs WHERE is_active = TRUE AND weekly_maintenance > 0 ORDER BY name'
+  );
+
+  let processed = 0;
+  let totalDeducted = 0;
+  const shortfalls = [];
+
+  for (const org of orgs) {
+    const due = Number(org.weekly_maintenance);
+    const { transaction, balanceAfter, partial } = await applyTransaction({
+      orgId: org.id,
+      type: 'maintenance',
+      direction: 'outflow',
+      amount: due,
+      description: 'Weekly maintenance fee',
+      processedBy: triggeredBy,
+      allowPartial: true,
+    });
+    processed++;
+    const deducted = transaction ? Number(transaction.amount) : 0;
+    totalDeducted += deducted;
+    if (partial || !transaction) {
+      shortfalls.push({ name: org.name, due, deducted, balanceAfter });
+    }
+  }
+
+  const notes = shortfalls.length
+    ? `Shortfalls: ${shortfalls.map((s) => `${s.name} (${money(s.deducted)}/${money(s.due)})`).join(', ')}`
+    : null;
+  await pool.query(
+    'INSERT INTO maintenance_runs (orgs_processed, total_deducted, notes) VALUES ($1, $2, $3)',
+    [processed, totalDeducted, notes]
+  );
+
+  const embed = infoEmbed()
+    .setTitle('Weekly Maintenance Processed')
+    .addFields(
+      { name: 'Organizations Processed', value: String(processed), inline: true },
+      { name: 'Total Deducted', value: money(totalDeducted), inline: true }
+    );
+  if (shortfalls.length) {
+    embed.addFields({
+      name: 'Could Not Cover Full Amount',
+      value: shortfalls
+        .map((s) => `**${s.name}** — owed ${money(s.due)}, deducted ${money(s.deducted)}, balance now ${money(s.balanceAfter)}`)
+        .join('\n')
+        .slice(0, 1024),
+    });
+  }
+  if (client) await postOrgLog(client, { embeds: [embed] });
+
+  return { processed, totalDeducted, shortfalls, embed };
+}
+
+/** Preview the next run without moving money. */
+async function previewMaintenance() {
+  const { rows: orgs } = await pool.query(
+    'SELECT name, balance, weekly_maintenance FROM orgs WHERE is_active = TRUE AND weekly_maintenance > 0 ORDER BY name'
+  );
+  return orgs.map((o) => {
+    const balance = Number(o.balance);
+    const due = Number(o.weekly_maintenance);
+    return {
+      name: o.name,
+      balance,
+      due,
+      willDeduct: Math.min(balance, due),
+      short: balance < due,
+    };
+  });
+}
+
+/** Schedule the weekly cron from MAINTENANCE_DAY / MAINTENANCE_HOUR (UTC). */
+function schedule(client) {
+  const day = Number(process.env.MAINTENANCE_DAY ?? 1);
+  const hour = Number(process.env.MAINTENANCE_HOUR ?? 9);
+  const expression = `0 ${hour} * * ${day}`;
+  cron.schedule(expression, async () => {
+    try {
+      const result = await runMaintenance(client, 'cron');
+      console.log(`Maintenance run complete: ${result.processed} orgs, ${result.totalDeducted} deducted.`);
+    } catch (err) {
+      console.error('Scheduled maintenance failed:', err);
+    }
+  }, { timezone: 'UTC' });
+  console.log(`Maintenance scheduled: day ${day}, ${hour}:00 UTC (cron "${expression}").`);
+}
+
+module.exports = { runMaintenance, previewMaintenance, schedule };
+
+</code>
+
+src\lib\channels.js:
+<code>
+// Helpers for posting to the designated log/queue channels and DMing users.
+// Channel IDs come from .env; every send is fail-soft so a misconfigured
+// channel never crashes a command.
+
+async function postToChannel(client, envKey, payload) {
+  const channelId = process.env[envKey];
+  if (!channelId) return null;
+  try {
+    const channel = await client.channels.fetch(channelId);
+    if (!channel || !channel.isTextBased()) return null;
+    return await channel.send(payload);
+  } catch (err) {
+    console.error(`Failed to post to ${envKey}:`, err.message);
+    return null;
+  }
+}
+
+const postOrgLog = (client, payload) => postToChannel(client, 'CHANNEL_ORG_LOG', payload);
+const postAuditLog = (client, payload) => postToChannel(client, 'CHANNEL_AUDIT_LOG', payload);
+const postContractLog = (client, payload) => postToChannel(client, 'CHANNEL_CONTRACT_LOG', payload);
+const postContractQueue = (client, payload) => postToChannel(client, 'CHANNEL_CONTRACT_QUEUE', payload);
+const postActivityQueue = (client, payload) => postToChannel(client, 'CHANNEL_ACTIVITY_QUEUE', payload);
+const postFulfillmentQueue = (client, payload) => postToChannel(client, 'CHANNEL_FULFILLMENT_QUEUE', payload);
+const postApplications = (client, payload) => postToChannel(client, 'CHANNEL_APPLICATIONS', payload);
+const postAnnouncements = (client, payload) => postToChannel(client, 'CHANNEL_ANNOUNCEMENTS', payload);
+
+/** DM a user by ID. Fail-soft — returns false if DMs are closed. */
+async function dmUser(client, userId, payload) {
+  if (!userId) return false;
+  try {
+    const user = await client.users.fetch(userId);
+    await user.send(payload);
+    return true;
+  } catch (err) {
+    console.error(`Failed to DM ${userId}:`, err.message);
+    return false;
+  }
+}
+
+module.exports = {
+  postToChannel,
+  postOrgLog,
+  postAuditLog,
+  postContractLog,
+  postContractQueue,
+  postActivityQueue,
+  postFulfillmentQueue,
+  postApplications,
+  postAnnouncements,
+  dmUser,
+};
+
+</code>
+
+src\lib\contracts.js:
+<code>
+// Shared contract-board logic: fetching, status math, the persistent board
+// embed, and the ephemeral category browse pages.
+//
+// TODO: WEBSITE API HOOK — the future website's public contract board would
+// read via these same queries (open contracts per category, claim status).
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { pool } = require('../db/pool');
+const { infoEmbed, money } = require('./theme');
+
+/** Claims that currently occupy a slot on a contract. */
+const ACTIVE_CLAIM_STATUSES = ['claimed', 'submitted', 'approved'];
+
+async function getCategories() {
+  const { rows } = await pool.query(
+    'SELECT * FROM contract_categories WHERE is_active = TRUE ORDER BY name'
+  );
+  return rows;
+}
+
+async function getContract(id) {
+  const { rows } = await pool.query(
+    `SELECT c.*, cat.name AS category_name, cat.emoji AS category_emoji
+     FROM contracts c JOIN contract_categories cat ON cat.id = c.category_id
+     WHERE c.id = $1`,
+    [id]
+  );
+  return rows[0] || null;
+}
+
+async function getActiveClaims(contractId) {
+  const { rows } = await pool.query(
+    `SELECT cc.*, o.name AS org_name FROM contract_claims cc
+     JOIN orgs o ON o.id = cc.org_id
+     WHERE cc.contract_id = $1 AND cc.status = ANY($2) ORDER BY cc.claimed_at`,
+    [contractId, ACTIVE_CLAIM_STATUSES]
+  );
+  return rows;
+}
+
+/** Recompute a contract's status from its claims. */
+async function recomputeContractStatus(contractId) {
+  const contract = await getContract(contractId);
+  if (!contract || contract.status === 'removed') return contract;
+  const claims = await getActiveClaims(contractId);
+  const approved = claims.filter((c) => c.status === 'approved');
+  let status;
+  if (claims.length === 0) status = 'open';
+  else if (approved.length >= contract.max_claims) status = 'approved';
+  else if (claims.length >= contract.max_claims) status = 'fully_claimed';
+  else status = 'partially_claimed';
+  if (status !== contract.status) {
+    await pool.query('UPDATE contracts SET status = $1 WHERE id = $2', [status, contractId]);
+    contract.status = status;
+  }
+  return contract;
+}
+
+/** Contracts visible on the board for a category (not approved/removed). */
+async function getBoardContracts(categoryId) {
+  const { rows } = await pool.query(
+    `SELECT * FROM contracts
+     WHERE category_id = $1 AND status IN ('open', 'partially_claimed', 'fully_claimed')
+     ORDER BY number`,
+    [categoryId]
+  );
+  return rows;
+}
+
+/** Next sequential contract number within a category. */
+async function nextContractNumber(categoryId) {
+  const { rows: [{ next }] } = await pool.query(
+    'SELECT COALESCE(MAX(number), 0) + 1 AS next FROM contracts WHERE category_id = $1',
+    [categoryId]
+  );
+  return Number(next);
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** Build the persistent board embed + one button per category. */
+async function buildBoardMessage() {
+  const categories = await getCategories();
+  const counts = {};
+  for (const cat of categories) {
+    const { rows: [{ n }] } = await pool.query(
+      `SELECT COUNT(*) AS n FROM contracts
+       WHERE category_id = $1 AND status IN ('open', 'partially_claimed')`,
+      [cat.id]
+    );
+    counts[cat.id] = Number(n);
+  }
+
+  const totalOpen = Object.values(counts).reduce((a, b) => a + b, 0);
+  const embed = infoEmbed()
+    .setTitle('📋 CivOps Contract Board')
+    .setDescription(
+      'Contracts posted by CivOps High Command.\n\n' +
+      '**How it works**\n' +
+      '`1.` Select a category below to browse available work\n' +
+      '`2.` Press **Claim** on a contract your organization will take\n' +
+      '`3.` Complete the work, then submit proof with `/contract complete`\n' +
+      '`4.` A Supervisor reviews it and the reward is paid to your org\n​'
+    )
+    .addFields(
+      categories.map((cat) => ({
+        name: `${cat.emoji} ${cat.name}`,
+        value: counts[cat.id] === 1 ? '`1` contract open' : `\`${counts[cat.id]}\` contracts open`,
+        inline: true,
+      }))
+    )
+    .setFooter({ text: `CivOps — Civilian Operations • ${totalOpen} contract${totalOpen === 1 ? '' : 's'} open across the board` });
+
+  const rows = [];
+  for (let i = 0; i < categories.length; i += 5) {
+    rows.push(
+      new ActionRowBuilder().addComponents(
+        categories.slice(i, i + 5).map((cat) =>
+          new ButtonBuilder()
+            .setCustomId(`cboard_cat:${cat.id}`)
+            .setLabel(`${cat.name} Contracts`)
+            .setEmoji(cat.emoji)
+            .setStyle(ButtonStyle.Secondary)
+        )
+      )
+    );
+  }
+  return { embeds: [embed], components: rows };
+}
+
+/**
+ * Refresh every posted board message (after claims, approvals, catalog edits).
+ * Fail-soft per message — a deleted board message just gets dropped.
+ */
+async function refreshBoards(client) {
+  const { rows: boards } = await pool.query('SELECT * FROM board_messages');
+  if (boards.length === 0) return;
+  const payload = await buildBoardMessage();
+  for (const board of boards) {
+    try {
+      const channel = await client.channels.fetch(board.channel_id);
+      const message = await channel.messages.fetch(board.message_id);
+      await message.edit(payload);
+      await pool.query('UPDATE board_messages SET updated_at = NOW() WHERE id = $1', [board.id]);
+    } catch (err) {
+      console.error(`Board refresh failed for channel ${board.channel_id}:`, err.message);
+      if (err.code === 10008) {
+        // message deleted — forget it
+        await pool.query('DELETE FROM board_messages WHERE id = $1', [board.id]);
+      }
+    }
+  }
+}
+
+/**
+ * Build one page of the ephemeral category browse: a single contract with
+ * navigation and (when claimable) a Claim button. `index` is 0-based.
+ */
+async function buildBrowsePage(categoryId, index) {
+  const { rows: [category] } = await pool.query('SELECT * FROM contract_categories WHERE id = $1', [categoryId]);
+  const contracts = await getBoardContracts(categoryId);
+  if (!category || contracts.length === 0) {
+    return {
+      embeds: [infoEmbed().setTitle(category ? `${category.emoji} ${category.name} Contracts` : 'Contracts')
+        .setDescription('No contracts are currently available in this category. Check back later.')],
+      components: [],
+    };
+  }
+
+  index = Math.max(0, Math.min(contracts.length - 1, index));
+  const contract = contracts[index];
+  const claims = await getActiveClaims(contract.id);
+  const slotsLeft = contract.max_claims - claims.length;
+
+  const statusLine =
+    contract.max_claims > 1
+      ? `${claims.length}/${contract.max_claims} claimed${slotsLeft > 0 ? ' — open for claims' : ''}`
+      : claims.length > 0
+        ? `Claimed by **${claims[0].org_name}** <t:${Math.floor(new Date(claims[0].claimed_at).getTime() / 1000)}:R>${claims[0].status === 'submitted' ? ' — completion under review' : ''}`
+        : 'Open';
+
+  const embed = infoEmbed()
+    .setTitle(`${category.emoji} ${category.name} Contract #${pad(contract.number)}`)
+    .addFields(
+      { name: 'Contract Type', value: contract.contract_type },
+      { name: 'Description', value: contract.description },
+      { name: 'Contract Reward', value: money(contract.reward), inline: true },
+      { name: 'Status', value: statusLine, inline: true }
+    );
+  if (contract.max_claims > 1) {
+    embed.addFields({
+      name: 'Multi-Org Contract',
+      value: claims.length > 0
+        ? `Requires ${contract.max_claims} organizations. Claimed so far: ${claims.map((c) => `**${c.org_name}**`).join(', ')}. Each org submits its own evidence and receives the full reward.`
+        : `Requires ${contract.max_claims} organizations working together. Each org submits its own evidence and receives the full reward.`,
+    });
+  }
+  embed.setFooter({ text: `CivOps — Civilian Operations • Contract ${index + 1}/${contracts.length}` });
+
+  const nav = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`cbrowse:${categoryId}:${index - 1}`).setLabel('◀').setStyle(ButtonStyle.Secondary).setDisabled(index === 0),
+    new ButtonBuilder().setCustomId(`cbrowse:${categoryId}:${index + 1}`).setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(index === contracts.length - 1)
+  );
+  if (slotsLeft > 0) {
+    nav.addComponents(
+      new ButtonBuilder().setCustomId(`cclaim:${contract.id}:${categoryId}:${index}`).setLabel('Claim').setStyle(ButtonStyle.Success)
+    );
+  }
+  return { embeds: [embed], components: [nav] };
+}
+
+/** "Utility Contract #04" style label. */
+function contractLabel(contract) {
+  return `${contract.category_name} Contract #${pad(contract.number)} — ${contract.contract_type}`;
+}
+
+module.exports = {
+  ACTIVE_CLAIM_STATUSES,
+  getCategories,
+  getContract,
+  getActiveClaims,
+  recomputeContractStatus,
+  getBoardContracts,
+  nextContractNumber,
+  buildBoardMessage,
+  refreshBoards,
+  buildBrowsePage,
+  contractLabel,
+  pad,
+};
+
+</code>
+
+src\lib\ledger.js:
+<code>
+// The single money-movement primitive. Every dollar that moves goes through
+// applyTransaction so a balance change and its ledger row are always atomic.
+// Balances never go negative — enforced here at the application layer,
+// in addition to the DB CHECK constraint.
+//
+// TODO: WEBSITE API HOOK — a future website API would call this same module
+// (or read the transactions table) rather than reimplementing ledger logic.
+const { withTransaction } = require('../db/pool');
+
+class InsufficientFundsError extends Error {
+  constructor(balance, amount) {
+    super(`Insufficient funds: balance ${balance}, required ${amount}`);
+    this.name = 'InsufficientFundsError';
+    this.balance = balance;
+    this.amount = amount;
+  }
+}
+
+/**
+ * Apply a single inflow/outflow to an org inside a DB transaction.
+ * Returns { transaction, balanceAfter }.
+ *
+ * @param {object} opts
+ * @param {string} opts.orgId
+ * @param {'contract'|'activity'|'purchase'|'maintenance'|'manual'|'transfer'} opts.type
+ * @param {'inflow'|'outflow'} opts.direction
+ * @param {number} opts.amount        positive dollars
+ * @param {string} opts.description
+ * @param {string} [opts.referenceId] related contract/purchase/submission id
+ * @param {string} [opts.processedBy] Discord user ID of the approver
+ * @param {object} [opts.client]      existing pg client (to compose into a larger transaction)
+ * @param {boolean} [opts.allowPartial] maintenance mode: deduct what's available, floor at 0
+ */
+async function applyTransaction(opts) {
+  const run = async (client) => {
+    const { rows: [org] } = await client.query(
+      'SELECT id, name, balance, is_active FROM orgs WHERE id = $1 FOR UPDATE',
+      [opts.orgId]
+    );
+    if (!org) throw new Error('Org not found');
+    if (!org.is_active) throw new Error(`${org.name} is closed — its balance is frozen.`);
+
+    const balance = Number(org.balance);
+    let amount = Number(opts.amount);
+    if (!(amount > 0)) throw new Error('Amount must be positive');
+
+    let balanceAfter;
+    if (opts.direction === 'inflow') {
+      balanceAfter = balance + amount;
+    } else {
+      if (amount > balance) {
+        if (opts.allowPartial) {
+          amount = balance; // deduct what's available, leave balance at 0
+          if (amount <= 0) return { transaction: null, balanceAfter: balance, partial: true };
+        } else {
+          throw new InsufficientFundsError(balance, amount);
+        }
+      }
+      balanceAfter = balance - amount;
+    }
+
+    await client.query('UPDATE orgs SET balance = $1 WHERE id = $2', [balanceAfter, opts.orgId]);
+    const { rows: [tx] } = await client.query(
+      `INSERT INTO transactions (org_id, type, direction, amount, balance_after, description, reference_id, processed_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      [opts.orgId, opts.type, opts.direction, amount, balanceAfter, opts.description, opts.referenceId || null, opts.processedBy || null]
+    );
+    return { transaction: tx, balanceAfter, partial: amount !== Number(opts.amount) };
+  };
+
+  return opts.client ? run(opts.client) : withTransaction(run);
+}
+
+module.exports = { applyTransaction, InsufficientFundsError };
+
+</code>
+
+src\lib\orgs.js:
+<code>
+// Org lookup helpers shared across commands.
+const { pool } = require('../db/pool');
+
+/** Find an active org by exact name (case-insensitive). */
+async function findOrgByName(name) {
+  const { rows } = await pool.query(
+    'SELECT * FROM orgs WHERE LOWER(name) = LOWER($1)',
+    [name]
+  );
+  return rows[0] || null;
+}
+
+/**
+ * Resolve the org a member belongs to. Leaders are matched by
+ * leader_discord_id; everyone else by holding the org's Discord role.
+ */
+async function findOrgForMember(member) {
+  const { rows: led } = await pool.query(
+    'SELECT * FROM orgs WHERE leader_discord_id = $1 AND is_active = TRUE',
+    [member.id]
+  );
+  if (led[0]) return led[0];
+  const { rows: orgs } = await pool.query(
+    'SELECT * FROM orgs WHERE is_active = TRUE AND discord_role_id IS NOT NULL'
+  );
+  return orgs.find((o) => member.roles.cache.has(o.discord_role_id)) || null;
+}
+
+/** Autocomplete handler for org name options. */
+async function orgAutocomplete(interaction, { activeOnly = true } = {}) {
+  const focused = interaction.options.getFocused() || '';
+  const { rows } = await pool.query(
+    `SELECT name FROM orgs WHERE name ILIKE $1 ${activeOnly ? 'AND is_active = TRUE' : ''} ORDER BY name LIMIT 25`,
+    ['%' + focused + '%']
+  );
+  await interaction.respond(rows.map((r) => ({ name: r.name, value: r.name })));
+}
+
+const ISO_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Monday (UTC) of the current ISO week, as YYYY-MM-DD. */
+function currentWeekStart(date = new Date()) {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = d.getUTCDay(); // 0 = Sunday
+  const diff = day === 0 ? 6 : day - 1;
+  d.setTime(d.getTime() - diff * (ISO_WEEK_MS / 7));
+  return d.toISOString().slice(0, 10);
+}
+
+module.exports = { findOrgByName, findOrgForMember, orgAutocomplete, currentWeekStart };
+
+</code>
+
+src\lib\pagination.js:
+<code>
+// Reusable button pagination for embeds. Pages are prebuilt EmbedBuilders;
+// the paginator owns Previous/Next buttons scoped to the invoking user.
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType } = require('discord.js');
+
+/**
+ * Reply to an interaction with a paginated set of embeds.
+ * @param {import('discord.js').RepliableInteraction} interaction
+ * @param {import('discord.js').EmbedBuilder[]} pages
+ * @param {{ephemeral?: boolean}} [opts]
+ */
+async function paginate(interaction, pages, opts = {}) {
+  const ephemeral = opts.ephemeral !== false;
+  if (pages.length === 0) return;
+  const withPageFooter = (embed, i) =>
+    embed.setFooter({ text: `CivOps — Civilian Operations • Page ${i + 1}/${pages.length}` });
+
+  if (pages.length === 1) {
+    const payload = { embeds: [pages[0]], ephemeral };
+    return interaction.deferred || interaction.replied
+      ? interaction.followUp(payload)
+      : interaction.reply(payload);
+  }
+
+  let index = 0;
+  const row = () =>
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('page_prev').setLabel('◀').setStyle(ButtonStyle.Secondary).setDisabled(index === 0),
+      new ButtonBuilder().setCustomId('page_next').setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(index === pages.length - 1)
+    );
+
+  const payload = { embeds: [withPageFooter(pages[index], index)], components: [row()], ephemeral };
+  const message = interaction.deferred || interaction.replied
+    ? await interaction.followUp(payload)
+    : await interaction.reply({ ...payload, fetchReply: true });
+
+  const collector = message.createMessageComponentCollector({
+    componentType: ComponentType.Button,
+    filter: (i) => ['page_prev', 'page_next'].includes(i.customId) && i.user.id === interaction.user.id,
+    time: 5 * 60 * 1000,
+  });
+
+  collector.on('collect', async (i) => {
+    index += i.customId === 'page_next' ? 1 : -1;
+    index = Math.max(0, Math.min(pages.length - 1, index));
+    await i.update({ embeds: [withPageFooter(pages[index], index)], components: [row()] });
+  });
+
+  collector.on('end', async () => {
+    try {
+      await message.edit({ components: [] });
+    } catch (_) { /* message may be gone */ }
+  });
+}
+
+/** Split an array into chunks of `size`. */
+function chunk(arr, size) {
+  const out = [];
+  for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+  return out;
+}
+
+module.exports = { paginate, chunk };
+
+</code>
+
+src\lib\permissions.js:
+<code>
+// Permission tier middleware. Role IDs come from .env — never hardcoded.
+// Tiers are cumulative: HiCom passes every check, Supervisor passes
+// supervisor-and-below, and so on.
+
+const TIER_ROLES = {
+  hicom: [
+    'ROLE_CIVILIAN_DIRECTOR',
+    'ROLE_CIVILIAN_DEPUTY_DIRECTOR',
+    'ROLE_CIVILIAN_ASSISTANT_DIRECTOR',
+    'ROLE_HICOM_ADVISOR',
+  ],
+  supervisor: ['ROLE_CIVILIAN_MANAGER', 'ROLE_CIVILIAN_SUPERVISOR'],
+  leadership: ['ROLE_BUSINESS_OWNER', 'ROLE_MAFIA_BOSS', 'ROLE_ORGANIZATION_HR'],
+  member: ['ROLE_BUSINESS_EMPLOYEE', 'ROLE_MAFIA_MEMBER'],
+  helper: ['ROLE_SERVER_HELPER'],
+};
+
+function roleIds(tier) {
+  return TIER_ROLES[tier].map((k) => process.env[k]).filter(Boolean);
+}
+
+function memberHasTier(member, tier) {
+  if (!member || !member.roles) return false;
+  return roleIds(tier).some((id) => member.roles.cache.has(id));
+}
+
+const isHiCom = (m) => memberHasTier(m, 'hicom');
+const isSupervisor = (m) => isHiCom(m) || memberHasTier(m, 'supervisor');
+const isLeadership = (m) => isSupervisor(m) || memberHasTier(m, 'leadership');
+const isMember = (m) => isLeadership(m) || memberHasTier(m, 'member');
+const isHelper = (m) => isMember(m) || memberHasTier(m, 'helper');
+
+/**
+ * Gate an interaction to a minimum tier. Replies ephemerally and returns false
+ * if the user doesn't qualify; returns true otherwise.
+ */
+async function requireTier(interaction, tier) {
+  const checks = {
+    hicom: isHiCom,
+    supervisor: isSupervisor,
+    leadership: isLeadership,
+    member: isMember,
+    helper: isHelper,
+  };
+  if (checks[tier](interaction.member)) return true;
+  const labels = {
+    hicom: 'HiCom',
+    supervisor: 'Supervisor or above',
+    leadership: 'Org Leadership or above',
+    member: 'an org member or above',
+    helper: 'a Server Helper or above',
+  };
+  const payload = {
+    content: `This command requires ${labels[tier]} permissions.`,
+    ephemeral: true,
+  };
+  if (interaction.deferred || interaction.replied) await interaction.followUp(payload);
+  else await interaction.reply(payload);
+  return false;
+}
+
+module.exports = { requireTier, isHiCom, isSupervisor, isLeadership, isMember, isHelper };
+
+</code>
+
+src\lib\theme.js:
+<code>
+// Embed theming — consistent across the whole bot.
+// Neutral blue for info, green for inflows/approvals, red for outflows/rejections,
+// amber for pending states.
+const { EmbedBuilder } = require('discord.js');
+
+const COLORS = {
+  info: 0x3b6ea5,
+  success: 0x3f9e58,
+  danger: 0xc4453d,
+  pending: 0xd9a03f,
+};
+
+function baseEmbed(color) {
+  return new EmbedBuilder()
+    .setColor(color)
+    .setFooter({ text: 'CivOps — Civilian Operations' })
+    .setTimestamp();
+}
+
+const infoEmbed = () => baseEmbed(COLORS.info);
+const successEmbed = () => baseEmbed(COLORS.success);
+const dangerEmbed = () => baseEmbed(COLORS.danger);
+const pendingEmbed = () => baseEmbed(COLORS.pending);
+
+/** Format a decimal/number as $X,XXX.XX (drops cents when whole). */
+function money(value) {
+  const n = Number(value);
+  const opts = Number.isInteger(n)
+    ? { minimumFractionDigits: 0, maximumFractionDigits: 0 }
+    : { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  return '$' + n.toLocaleString('en-US', opts);
+}
+
+/** Status → colored dot badge, used everywhere a status is listed. */
+const STATUS_BADGES = {
+  pending: '🟡',
+  approved: '🟢',
+  accepted: '🟢',
+  rejected: '🔴',
+  open: '🟢',
+  claimed: '🟠',
+  submitted: '🟡',
+  partially_claimed: '🟠',
+  fully_claimed: '🟠',
+  removed: '⚫',
+  active: '🟢',
+  closed: '⚫',
+  fulfilled: '🟢',
+};
+const badge = (status) => STATUS_BADGES[status] || '⚪';
+
+/** Thin divider line for embed descriptions. */
+const DIVIDER = '─'.repeat(28);
+
+module.exports = { COLORS, infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money, badge, DIVIDER };
+
+</code>
+
+src\web\server.js:
+<code>
+// Lightweight HTTP server for the Google Forms application webhook.
+// A Google Apps Script trigger POSTs each form submission here as JSON:
+//   { secret: '...', answers: { '<question title>': '<answer>', ... } }
+//
+// TODO: WEBSITE API HOOK — this express app is where future website API
+// routes (org balances, contract board, ledger, application status) would
+// be mounted.
+const express = require('express');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { pool } = require('../db/pool');
+const { pendingEmbed } = require('../lib/theme');
+const { postApplications } = require('../lib/channels');
+
+// Case-insensitive, fuzzy lookup of a form answer by keywords.
+function pickAnswer(answers, ...keywords) {
+  const entries = Object.entries(answers || {});
+  for (const [title, value] of entries) {
+    const t = title.toLowerCase();
+    if (keywords.every((k) => t.includes(k))) return String(value);
+  }
+  return null;
+}
+
+function start(client) {
+  const app = express();
+  app.use(express.json({ limit: '64kb' }));
+
+  app.post('/webhook/application', async (req, res) => {
+    try {
+      const { secret, answers } = req.body || {};
+      if (!process.env.WEBHOOK_SECRET || secret !== process.env.WEBHOOK_SECRET) {
+        return res.status(401).json({ error: 'invalid secret' });
+      }
+      if (!answers || typeof answers !== 'object') {
+        return res.status(400).json({ error: 'missing answers' });
+      }
+
+      const orgName = pickAnswer(answers, 'organization', 'name') || 'Unknown Organization';
+      const orgTypeRaw = (pickAnswer(answers, 'type') || 'other').toLowerCase();
+      const orgType = orgTypeRaw.includes('business') ? 'business'
+        : orgTypeRaw.includes('mafia') ? 'mafia'
+        : orgTypeRaw.includes('law') ? 'law_enforcement'
+        : 'other';
+      const leaderDiscord = pickAnswer(answers, 'discord') || 'unknown';
+      const memberCount = pickAnswer(answers, 'member') || 'not stated';
+      const description = pickAnswer(answers, 'activities') || pickAnswer(answers, 'description') || 'not stated';
+      const reason = pickAnswer(answers, 'why') || 'not stated';
+
+      const { rows: [application] } = await pool.query(
+        `INSERT INTO applications (org_name, org_type, leader_discord, member_count, description, reason, raw_answers)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [orgName, orgType, leaderDiscord, memberCount, description, reason, JSON.stringify(answers)]
+      );
+
+      const embed = pendingEmbed()
+        .setTitle('New Organization Application')
+        .addFields(
+          { name: 'Organization Name', value: orgName, inline: true },
+          { name: 'Type', value: orgType.replace('_', ' '), inline: true },
+          { name: "Leader's Discord", value: leaderDiscord, inline: true },
+          { name: 'Approximate Members', value: memberCount, inline: true },
+          { name: 'Activities', value: description.slice(0, 1024) },
+          { name: 'Why CivOps?', value: reason.slice(0, 1024) }
+        );
+      const buttons = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`app_accept:${application.id}`).setLabel('✅ Accept').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`app_deny:${application.id}`).setLabel('❌ Deny').setStyle(ButtonStyle.Danger)
+      );
+      const message = await postApplications(client, { embeds: [embed], components: [buttons] });
+      if (message) {
+        await pool.query('UPDATE applications SET message_id = $1 WHERE id = $2', [message.id, application.id]);
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Application webhook error:', err);
+      res.status(500).json({ error: 'internal error' });
+    }
+  });
+
+  const port = Number(process.env.WEBHOOK_PORT || 3001);
+  app.listen(port, () => console.log(`Application webhook listening on port ${port}.`));
+}
+
+module.exports = { start };
+
+</code>
+

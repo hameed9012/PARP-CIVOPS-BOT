@@ -90,19 +90,25 @@ async function buildBoardMessage() {
     counts[cat.id] = Number(n);
   }
 
+  const totalOpen = Object.values(counts).reduce((a, b) => a + b, 0);
   const embed = infoEmbed()
-    .setTitle('CivOps Contract Board')
+    .setTitle('📋 CivOps Contract Board')
     .setDescription(
-      'Contracts posted by CivOps High Command. Select a category below to browse available work. ' +
-      'Organization leadership may claim open contracts; complete the work, then submit evidence with `/contract complete`.'
+      'Contracts posted by CivOps High Command.\n\n' +
+      '**How it works**\n' +
+      '`1.` Select a category below to browse available work\n' +
+      '`2.` Press **Claim** on a contract your organization will take\n' +
+      '`3.` Complete the work, then submit proof with `/contract complete`\n' +
+      '`4.` A Supervisor reviews it and the reward is paid to your org\n​'
     )
     .addFields(
       categories.map((cat) => ({
-        name: `${cat.emoji} ${cat.name} Contracts`,
-        value: `${counts[cat.id]} available`,
+        name: `${cat.emoji} ${cat.name}`,
+        value: counts[cat.id] === 1 ? '`1` contract open' : `\`${counts[cat.id]}\` contracts open`,
         inline: true,
       }))
-    );
+    )
+    .setFooter({ text: `CivOps — Civilian Operations • ${totalOpen} contract${totalOpen === 1 ? '' : 's'} open across the board` });
 
   const rows = [];
   for (let i = 0; i < categories.length; i += 5) {

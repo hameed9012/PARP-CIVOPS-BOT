@@ -1,5 +1,13 @@
 # CivOps Economy Bot — Changelog
 
+## v1.0.1 — first live test, first fix
+
+the bot met the real server, and the real server's database naps when idle. commands now acknowledge Discord instantly instead of racing the 3-second timeout.
+
+- **"the application did not respond" is fixed.** every slash command now defers immediately, then does its database work — Neon's free tier suspends after idle and its wake-up took longer than Discord's 3-second interaction window, so replies were landing on a dead token (the work itself, like org creation, was still going through). the fix is central in the command router, so every current and future command is covered.
+- **board buttons got the same treatment.** category browse, page navigation, and the Claim flow all acknowledge up front — claiming does several queries, DMs, and a board refresh, and now none of that races the clock.
+- **error messages land properly.** permission denials, pagination, and the global error handler all target the deferred reply instead of leaving the "thinking…" spinner hanging.
+
 ## v1.0 — the economy opens for business
 
 the full system, end to end. every civilian org on PARP now banks with CivOps instead of UnbelievaBoat — accounts, contracts, activity pay, the shop, weekly fees, and applications, all in one bot.
