@@ -21,7 +21,12 @@ module.exports = {
             .addStringOption((o) => o.setName('type').setDescription('Contract type, e.g. Road Work').setRequired(true))
             .addStringOption((o) => o.setName('description').setDescription('What the contract requires').setRequired(true))
             .addNumberOption((o) => o.setName('reward').setDescription('Fixed reward in dollars').setRequired(true).setMinValue(0.01))
-            .addIntegerOption((o) => o.setName('max-claims').setDescription('Orgs required (2 = multi-org contract)').setMinValue(1).setMaxValue(2)))
+            .addIntegerOption((o) => o.setName('max-claims').setDescription('Orgs required (2 = multi-org contract)').setMinValue(1).setMaxValue(2))
+            .addIntegerOption((o) => o.setName('deadline-days').setDescription('Days to complete (0 = no deadline; omit = use global default)').setMinValue(0).setMaxValue(365)))
+        .addSubcommand((sc) =>
+          sc.setName('deadline').setDescription("Set an existing contract's deadline")
+            .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true))
+            .addIntegerOption((o) => o.setName('days').setDescription('Days to complete (0 = no deadline, -1 = use global default)').setRequired(true).setMinValue(-1).setMaxValue(365)))
         .addSubcommand((sc) =>
           sc.setName('remove').setDescription('Remove an open contract from the board')
             .addStringOption((o) => o.setName('id').setDescription('Contract').setRequired(true).setAutocomplete(true)))
@@ -83,10 +88,14 @@ module.exports = {
       );
     }
     if (focusedOption.name === 'id') {
+      // `remove` only works on open contracts; `deadline` can target any live one.
+      const statusFilter = interaction.options.getSubcommand() === 'deadline'
+        ? "c.status IN ('open', 'partially_claimed', 'fully_claimed')"
+        : "c.status = 'open'";
       const { rows } = await pool.query(
         `SELECT c.id, c.number, c.contract_type, cat.name AS category_name
          FROM contracts c JOIN contract_categories cat ON cat.id = c.category_id
-         WHERE c.status = 'open' ORDER BY cat.name, c.number LIMIT 25`
+         WHERE ${statusFilter} ORDER BY cat.name, c.number LIMIT 25`
       );
       return interaction.respond(
         rows.map((r) => ({ name: `${r.category_name} #${pad(r.number)} — ${r.contract_type}`, value: r.id }))
@@ -101,6 +110,7 @@ module.exports = {
     const sub = interaction.options.getSubcommand();
     if (group === 'contract') {
       if (sub === 'add') return contractAdd(interaction);
+      if (sub === 'deadline') return contractDeadline(interaction);
       if (sub === 'remove') return contractRemove(interaction);
       if (sub === 'list') return contractList(interaction);
       if (sub === 'category-add') return categoryAdd(interaction);
@@ -171,6 +181,8 @@ async function contractAdd(interaction) {
   const description = interaction.options.getString('description');
   const reward = interaction.options.getNumber('reward');
   const maxClaims = interaction.options.getInteger('max-claims') ?? 1;
+  // null (omitted) → use global default; 0 → no deadline; >0 → that many days.
+  const deadlineDays = interaction.options.getInteger('deadline-days');
 
   const { rows: [category] } = await pool.query(
     'SELECT * FROM contract_categories WHERE LOWER(name) = LOWER($1) AND is_active = TRUE',
@@ -180,12 +192,15 @@ async function contractAdd(interaction) {
 
   const number = await nextContractNumber(category.id);
   const { rows: [contract] } = await pool.query(
-    `INSERT INTO contracts (category_id, number, contract_type, description, reward, max_claims, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-    [category.id, number, type, description, reward, maxClaims, interaction.user.id]
+    `INSERT INTO contracts (category_id, number, contract_type, description, reward, max_claims, deadline_days, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+    [category.id, number, type, description, reward, maxClaims, deadlineDays, interaction.user.id]
   );
   await refreshBoards(interaction.client);
 
+  const deadlineDesc = deadlineDays === null ? 'global default'
+    : deadlineDays === 0 ? 'no deadline'
+    : `${deadlineDays} day${deadlineDays === 1 ? '' : 's'}`;
   const label = `${category.name} Contract #${pad(number)}`;
   await postContractLog(interaction.client, {
     embeds: [
@@ -194,11 +209,32 @@ async function contractAdd(interaction) {
           { name: 'Contract', value: `${label} — ${type}` },
           { name: 'Description', value: description },
           { name: 'Reward', value: money(reward), inline: true },
+          { name: 'Deadline', value: deadlineDesc, inline: true },
           ...(maxClaims > 1 ? [{ name: 'Multi-Org', value: `Requires ${maxClaims} organizations`, inline: true }] : [])
         ),
     ],
   });
-  await interaction.reply({ content: `**${label} — ${type}** created (${money(reward)}${maxClaims > 1 ? `, ${maxClaims}-org` : ''}). It is live on the board.`, ephemeral: true });
+  await interaction.reply({ content: `**${label} — ${type}** created (${money(reward)}${maxClaims > 1 ? `, ${maxClaims}-org` : ''}, deadline: ${deadlineDesc}). It is live on the board.`, ephemeral: true });
+}
+
+async function contractDeadline(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const id = interaction.options.getString('id');
+  const days = interaction.options.getInteger('days'); // -1 = default, 0 = none, >0 = days
+  const contract = await getContract(id);
+  if (!contract) return interaction.reply({ content: 'Contract not found.', ephemeral: true });
+
+  // -1 stores NULL (use global default); 0 and above store as-is.
+  const stored = days === -1 ? null : days;
+  await pool.query('UPDATE contracts SET deadline_days = $1 WHERE id = $2', [stored, id]);
+
+  const desc = stored === null ? 'the global default'
+    : stored === 0 ? 'no deadline'
+    : `${stored} day${stored === 1 ? '' : 's'} from claim`;
+  await interaction.reply({
+    content: `Deadline for **${contract.category_name} Contract #${pad(contract.number)}** set to ${desc}. This applies to future claims; existing claims keep the deadline they were given.`,
+    ephemeral: true,
+  });
 }
 
 async function contractRemove(interaction) {

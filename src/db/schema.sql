@@ -151,3 +151,49 @@ CREATE TABLE IF NOT EXISTS applications (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   reviewed_at TIMESTAMPTZ
 );
+
+-- === v1.1 additions: weekly payroll + contract deadlines ===
+
+-- Headcount drives the weekly payroll tier. HiCom keeps it current.
+ALTER TABLE orgs ADD COLUMN IF NOT EXISTS employee_count INTEGER DEFAULT 0;
+
+-- Per-contract deadline override. NULL = use the global default setting,
+-- 0 = no deadline, > 0 = that many days from claim.
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS deadline_days INTEGER;
+
+-- When a claim's work is due. NULL = no deadline on this claim.
+ALTER TABLE contract_claims ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ;
+-- contract_claims.status may now also be 'expired' (deadline missed, slot released).
+
+-- Tunable key/value settings (deadline default, deadline tax %, etc.)
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+INSERT INTO app_settings (key, value) VALUES
+  ('default_deadline_days', '10'),
+  ('deadline_tax_percent', '25')
+ON CONFLICT (key) DO NOTHING;
+
+-- Weekly payroll tiers: an org earns the highest tier whose threshold its
+-- employee_count meets or exceeds. Editable via /settings payroll-tier.
+CREATE TABLE IF NOT EXISTS payroll_tiers (
+  min_employees INTEGER PRIMARY KEY,
+  weekly_amount DECIMAL(12,2) NOT NULL
+);
+INSERT INTO payroll_tiers (min_employees, weekly_amount) VALUES
+  (10, 10000),
+  (20, 25000),
+  (30, 35000),
+  (40, 45000)
+ON CONFLICT (min_employees) DO NOTHING;
+
+-- Weekly payroll log, mirroring maintenance_runs for auditing.
+CREATE TABLE IF NOT EXISTS payroll_runs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  run_at TIMESTAMPTZ DEFAULT NOW(),
+  orgs_paid INTEGER,
+  total_paid DECIMAL(14,2),
+  notes TEXT
+);

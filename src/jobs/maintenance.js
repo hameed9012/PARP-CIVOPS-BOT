@@ -8,6 +8,7 @@ const { pool } = require('../db/pool');
 const { applyTransaction } = require('../lib/ledger');
 const { infoEmbed, money } = require('../lib/theme');
 const { postOrgLog } = require('../lib/channels');
+const { runPayroll } = require('./payroll');
 
 /**
  * Run one maintenance cycle. Returns a summary object.
@@ -94,13 +95,17 @@ function schedule(client) {
   const expression = `0 ${hour} * * ${day}`;
   cron.schedule(expression, async () => {
     try {
+      // Pay payroll in first so the check can help cover the maintenance fee,
+      // then charge maintenance.
+      const pay = await runPayroll(client, 'cron');
+      console.log(`Payroll run complete: ${pay.paid} orgs, ${pay.totalPaid} paid.`);
       const result = await runMaintenance(client, 'cron');
       console.log(`Maintenance run complete: ${result.processed} orgs, ${result.totalDeducted} deducted.`);
     } catch (err) {
-      console.error('Scheduled maintenance failed:', err);
+      console.error('Scheduled weekly job failed:', err);
     }
   }, { timezone: 'UTC' });
-  console.log(`Maintenance scheduled: day ${day}, ${hour}:00 UTC (cron "${expression}").`);
+  console.log(`Weekly payroll + maintenance scheduled: day ${day}, ${hour}:00 UTC (cron "${expression}").`);
 }
 
 module.exports = { runMaintenance, previewMaintenance, schedule };

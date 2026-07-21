@@ -1,5 +1,18 @@
 # CivOps Economy Bot — Changelog
 
+## v1.1 — payroll and deadlines
+
+two things the server asked for after seeing it live: orgs should earn a weekly check sized to their staff, and contracts shouldn't sit claimed forever. both are in, both tunable, both automatic.
+
+- **weekly payroll by headcount.** every active org now earns a weekly check based on its employee count — 10+ → $10k, 20+ → $25k, 30+ → $35k, 40+ → $45k out of the box. it pays out automatically every week, right before maintenance is charged, so the check helps cover the fee. orgs below the lowest tier earn nothing.
+- **the tiers are yours to tune.** `/settings payroll-tier employees:<n> amount:<$>` adds or changes a bracket; setting the amount to 0 removes it. `/settings view` shows the whole table. nothing is hardcoded — add a 50+ tier, retune the numbers, whatever the economy needs.
+- **HiCom sets each org's employee count.** `/org create` takes an `employees` count, and the new `/org edit` updates it any time — along with leader, role, or maintenance. `/org balance` now shows an org's headcount and the weekly payroll it earns.
+- **contracts have deadlines now.** claim a contract and a timer starts — 10 days by default. the countdown shows on the board browse, in the claim confirmation, and in the leader's DM.
+- **miss the deadline, pay the tax.** if the work isn't submitted in time, the bot taxes the org a percentage of the reward (25% by default), releases the contract back to the board, and DMs the leader that they can start over. a contract that's been submitted for review is safe — the clock only runs on work that was never turned in.
+- **deadlines are configurable per contract and globally.** `/catalog contract add` takes an optional `deadline-days` (0 = no deadline), `/catalog contract deadline` changes it on an existing contract, and `/settings deadline-days` / `/settings deadline-tax` set the global default and the tax rate.
+- **`/payroll run` and `/payroll preview`** mirror the maintenance commands — trigger a payout now, or see what the next one pays whom. `/summary` now shows the next weekly payroll total.
+- **the weekly job runs payroll then maintenance** on the same schedule; the deadline checker runs every 15 minutes.
+
 ## v1.0.1 — first live test, first fix
 
 the bot met the real server, and the real server's database naps when idle. commands now acknowledge Discord instantly instead of racing the 3-second timeout.

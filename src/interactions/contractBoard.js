@@ -12,6 +12,7 @@ const {
   buildBrowsePage, getContract, getActiveClaims, recomputeContractStatus,
   refreshBoards, contractLabel,
 } = require('../lib/contracts');
+const { resolveDeadlineDays } = require('../lib/settings');
 
 module.exports = {
   matches: (interaction) =>
@@ -77,15 +78,23 @@ async function claim(interaction, contractId, categoryId, index) {
     return fail('This contract has reached its claim limit.');
   }
 
+  // Compute this claim's deadline from the contract's override (or the global
+  // default). 0 days = no deadline.
+  const days = await resolveDeadlineDays(contract.deadline_days);
+  const deadlineAt = days > 0 ? new Date(Date.now() + days * 86400000) : null;
+
   await pool.query(
-    'INSERT INTO contract_claims (contract_id, org_id, claimed_by) VALUES ($1, $2, $3) ON CONFLICT (contract_id, org_id) DO NOTHING',
-    [contractId, org.id, interaction.user.id]
+    'INSERT INTO contract_claims (contract_id, org_id, claimed_by, deadline_at) VALUES ($1, $2, $3, $4) ON CONFLICT (contract_id, org_id) DO NOTHING',
+    [contractId, org.id, interaction.user.id, deadlineAt]
   );
   await recomputeContractStatus(contractId);
 
   const label = contractLabel(contract);
+  const deadlineNote = deadlineAt
+    ? ` Deadline: <t:${Math.floor(deadlineAt.getTime() / 1000)}:R> (<t:${Math.floor(deadlineAt.getTime() / 1000)}:f>).`
+    : '';
   await postContractLog(interaction.client, {
-    content: `📋 **${org.name}** has claimed ${label} — ${money(contract.reward)}`,
+    content: `📋 **${org.name}** has claimed ${label} — ${money(contract.reward)}.${deadlineAt ? ` Due <t:${Math.floor(deadlineAt.getTime() / 1000)}:R>.` : ''}`,
   });
   await dmUser(interaction.client, org.leader_discord_id, {
     embeds: [
@@ -93,7 +102,9 @@ async function claim(interaction, contractId, categoryId, index) {
         .setTitle('Contract Claimed')
         .setDescription(
           `**${org.name}** has claimed **${label}** for ${money(contract.reward)}.\n\n` +
-          'When the work is done, submit evidence with `/contract complete`.'
+          (deadlineAt
+            ? `Complete the work and submit evidence with \`/contract complete\` before the deadline:${deadlineNote}\nMissing it applies a tax and returns the contract to the board.`
+            : 'When the work is done, submit evidence with `/contract complete`.')
         ),
     ],
   });
@@ -103,7 +114,7 @@ async function claim(interaction, contractId, categoryId, index) {
   const page = await buildBrowsePage(categoryId, index);
   await interaction.editReply(page);
   await interaction.followUp({
-    content: `**${org.name}** has claimed **${label}**. Submit completion with \`/contract complete\` when the work is done.`,
+    content: `**${org.name}** has claimed **${label}**. Submit completion with \`/contract complete\` when the work is done.${deadlineNote}`,
     flags: MessageFlags.Ephemeral,
   });
 }

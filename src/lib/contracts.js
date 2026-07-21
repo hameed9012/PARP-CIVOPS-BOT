@@ -6,6 +6,7 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { pool } = require('../db/pool');
 const { infoEmbed, money } = require('./theme');
+const { resolveDeadlineDays } = require('./settings');
 
 /** Claims that currently occupy a slot on a contract. */
 const ACTIVE_CLAIM_STATUSES = ['claimed', 'submitted', 'approved'];
@@ -178,13 +179,26 @@ async function buildBrowsePage(categoryId, index) {
         ? `Claimed by **${claims[0].org_name}** <t:${Math.floor(new Date(claims[0].claimed_at).getTime() / 1000)}:R>${claims[0].status === 'submitted' ? ' — completion under review' : ''}`
         : 'Open';
 
+  // Deadline: show the active claim's actual due time for single-org claimed
+  // contracts, otherwise the deadline that would apply on claim.
+  const defaultDays = await resolveDeadlineDays(contract.deadline_days);
+  let deadlineValue;
+  if (contract.max_claims === 1 && claims.length > 0 && claims[0].deadline_at) {
+    deadlineValue = `Due <t:${Math.floor(new Date(claims[0].deadline_at).getTime() / 1000)}:R>`;
+  } else if (defaultDays > 0) {
+    deadlineValue = `${defaultDays} day${defaultDays === 1 ? '' : 's'} after claiming`;
+  } else {
+    deadlineValue = 'No deadline';
+  }
+
   const embed = infoEmbed()
     .setTitle(`${category.emoji} ${category.name} Contract #${pad(contract.number)}`)
     .addFields(
       { name: 'Contract Type', value: contract.contract_type },
       { name: 'Description', value: contract.description },
       { name: 'Contract Reward', value: money(contract.reward), inline: true },
-      { name: 'Status', value: statusLine, inline: true }
+      { name: 'Status', value: statusLine, inline: true },
+      { name: 'Deadline', value: deadlineValue, inline: true }
     );
   if (contract.max_claims > 1) {
     embed.addFields({

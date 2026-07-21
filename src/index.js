@@ -87,8 +87,10 @@ client.on('interactionCreate', async (interaction) => {
 
 client.once('clientReady', () => {
   console.log(`Logged in as ${client.user.tag}`);
-  // Weekly maintenance cron
+  // Weekly payroll + maintenance cron
   require('./jobs/maintenance').schedule(client);
+  // Contract deadline enforcement (every 15 minutes)
+  require('./jobs/deadlines').schedule(client);
   // Application intake webhook server
   require('./web/server').start(client);
 });

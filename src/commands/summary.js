@@ -2,6 +2,7 @@ const { SlashCommandBuilder } = require('discord.js');
 const { pool } = require('../db/pool');
 const { requireTier } = require('../lib/permissions');
 const { infoEmbed, money } = require('../lib/theme');
+const { previewPayroll } = require('../jobs/payroll');
 
 // TODO: WEBSITE API HOOK — an economy-overview endpoint on the future website
 // would serve these same aggregates.
@@ -34,12 +35,15 @@ module.exports = {
       ),
     ]);
 
+    const payroll = await previewPayroll();
+    const nextPayroll = payroll.reduce((sum, p) => sum + p.willPay, 0);
+
     const embed = infoEmbed()
       .setTitle('CivOps Economy Summary')
       .addFields(
         { name: 'In Circulation', value: money(circ.total), inline: true },
         { name: 'Active Organizations', value: String(circ.orgs), inline: true },
-        { name: '​', value: '​', inline: true },
+        { name: 'Next Weekly Payroll', value: money(nextPayroll), inline: true },
         { name: 'Inflows (7 days)', value: money(flows.inflow), inline: true },
         { name: 'Outflows (7 days)', value: money(flows.outflow), inline: true },
         { name: '​', value: '​', inline: true },

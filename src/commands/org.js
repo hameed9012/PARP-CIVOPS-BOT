@@ -7,6 +7,7 @@ const { applyTransaction, InsufficientFundsError } = require('../lib/ledger');
 const { findOrgByName, findOrgForMember, orgAutocomplete } = require('../lib/orgs');
 const { paginate, chunk } = require('../lib/pagination');
 const { withTransaction } = require('../db/pool');
+const { getPayrollTiers, payrollForEmployees } = require('../lib/settings');
 
 // TODO: WEBSITE API HOOK — org balances and profiles served here would also be
 // exposed by the future website API (read-only org overview).
@@ -28,7 +29,15 @@ module.exports = {
         .addStringOption((o) => o.setName('type').setDescription('Organization type').setRequired(true).addChoices(...ORG_TYPES))
         .addUserOption((o) => o.setName('leader').setDescription('Org leader').setRequired(true))
         .addRoleOption((o) => o.setName('role').setDescription("The org's Discord role").setRequired(true))
-        .addNumberOption((o) => o.setName('maintenance').setDescription('Weekly maintenance (default $500)').setMinValue(0)))
+        .addNumberOption((o) => o.setName('maintenance').setDescription('Weekly maintenance (default $500)').setMinValue(0))
+        .addIntegerOption((o) => o.setName('employees').setDescription('Employee count (sets weekly payroll tier)').setMinValue(0)))
+    .addSubcommand((sc) =>
+      sc.setName('edit').setDescription("Update an org's leader, role, maintenance, or employee count (HiCom)")
+        .addStringOption((o) => o.setName('org').setDescription('Organization').setRequired(true).setAutocomplete(true))
+        .addUserOption((o) => o.setName('leader').setDescription('New org leader'))
+        .addRoleOption((o) => o.setName('role').setDescription("New Discord role"))
+        .addNumberOption((o) => o.setName('maintenance').setDescription('New weekly maintenance').setMinValue(0))
+        .addIntegerOption((o) => o.setName('employees').setDescription('New employee count').setMinValue(0)))
     .addSubcommand((sc) =>
       sc.setName('close').setDescription('Close an org account (HiCom)')
         .addStringOption((o) => o.setName('name').setDescription('Organization').setRequired(true).setAutocomplete(true)))
@@ -60,6 +69,7 @@ module.exports = {
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
     if (sub === 'create') return create(interaction);
+    if (sub === 'edit') return edit(interaction);
     if (sub === 'close') return close(interaction);
     if (sub === 'balance') return balance(interaction);
     if (sub === 'history') return history(interaction);
@@ -75,15 +85,16 @@ async function create(interaction) {
   const leader = interaction.options.getUser('leader');
   const role = interaction.options.getRole('role');
   const maintenance = interaction.options.getNumber('maintenance') ?? 500;
+  const employees = interaction.options.getInteger('employees') ?? 0;
 
   if (await findOrgByName(name)) {
     return interaction.reply({ content: `An organization named **${name}** already exists.`, ephemeral: true });
   }
 
   const { rows: [org] } = await pool.query(
-    `INSERT INTO orgs (name, org_type, discord_role_id, leader_discord_id, weekly_maintenance)
-     VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-    [name, type, role.id, leader.id, maintenance]
+    `INSERT INTO orgs (name, org_type, discord_role_id, leader_discord_id, weekly_maintenance, employee_count)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [name, type, role.id, leader.id, maintenance, employees]
   );
 
   const embed = successEmbed()
@@ -94,8 +105,42 @@ async function create(interaction) {
       { name: 'Leader', value: `<@${leader.id}>`, inline: true },
       { name: 'Role', value: `<@&${role.id}>`, inline: true },
       { name: 'Starting Balance', value: money(0), inline: true },
-      { name: 'Weekly Maintenance', value: money(maintenance), inline: true }
+      { name: 'Weekly Maintenance', value: money(maintenance), inline: true },
+      { name: 'Employees', value: String(employees), inline: true }
     );
+  await postOrgLog(interaction.client, { embeds: [embed] });
+  await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function edit(interaction) {
+  if (!(await requireTier(interaction, 'hicom'))) return;
+  const name = interaction.options.getString('org');
+  const org = await findOrgByName(name);
+  if (!org) return interaction.reply({ content: `No organization named **${name}** found.`, ephemeral: true });
+
+  const leader = interaction.options.getUser('leader');
+  const role = interaction.options.getRole('role');
+  const maintenance = interaction.options.getNumber('maintenance');
+  const employees = interaction.options.getInteger('employees');
+
+  const updates = [];
+  const params = [];
+  const changed = [];
+  if (leader) { params.push(leader.id); updates.push(`leader_discord_id = $${params.length}`); changed.push(`Leader → <@${leader.id}>`); }
+  if (role) { params.push(role.id); updates.push(`discord_role_id = $${params.length}`); changed.push(`Role → <@&${role.id}>`); }
+  if (maintenance !== null) { params.push(maintenance); updates.push(`weekly_maintenance = $${params.length}`); changed.push(`Weekly maintenance → ${money(maintenance)}`); }
+  if (employees !== null) { params.push(employees); updates.push(`employee_count = $${params.length}`); changed.push(`Employees → ${employees}`); }
+
+  if (updates.length === 0) {
+    return interaction.reply({ content: 'Nothing to change — provide at least one field (leader, role, maintenance, or employees).', ephemeral: true });
+  }
+  params.push(org.id);
+  await pool.query(`UPDATE orgs SET ${updates.join(', ')} WHERE id = $${params.length}`, params);
+
+  const embed = infoEmbed()
+    .setTitle('Organization Updated')
+    .setDescription(`**${org.name}** was updated by <@${interaction.user.id}>.`)
+    .addFields({ name: 'Changes', value: changed.join('\n') });
   await postOrgLog(interaction.client, { embeds: [embed] });
   await interaction.reply({ embeds: [embed], ephemeral: true });
 }
@@ -162,12 +207,17 @@ async function balance(interaction) {
     'SELECT * FROM transactions WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1',
     [org.id]
   );
+  const tiers = await getPayrollTiers();
+  const weeklyPay = payrollForEmployees(Number(org.employee_count) || 0, tiers);
   const embed = infoEmbed()
     .setTitle(org.name)
     .addFields(
       { name: 'Balance', value: money(org.balance), inline: true },
       { name: 'Weekly Maintenance', value: money(org.weekly_maintenance), inline: true },
       { name: 'Status', value: org.is_active ? 'Active' : 'Closed', inline: true },
+      { name: 'Employees', value: String(org.employee_count ?? 0), inline: true },
+      { name: 'Weekly Payroll', value: weeklyPay > 0 ? money(weeklyPay) : 'Below lowest tier', inline: true },
+      { name: '​', value: '​', inline: true },
       {
         name: 'Last Transaction',
         value: lastTx
