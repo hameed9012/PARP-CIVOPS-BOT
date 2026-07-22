@@ -11,8 +11,8 @@ module.exports = {
     .setDescription('Tunable economy settings (HiCom)')
     .addSubcommand((sc) => sc.setName('view').setDescription('View all economy settings and payroll tiers'))
     .addSubcommand((sc) =>
-      sc.setName('deadline-days').setDescription('Set the default contract deadline (days)')
-        .addIntegerOption((o) => o.setName('days').setDescription('Default days to complete a contract (0 = no deadline)').setRequired(true).setMinValue(0).setMaxValue(365)))
+      sc.setName('deadline-hours').setDescription('Set the default contract deadline (hours)')
+        .addIntegerOption((o) => o.setName('hours').setDescription('Default hours to complete a contract (0 = no deadline)').setRequired(true).setMinValue(0).setMaxValue(8760)))
     .addSubcommand((sc) =>
       sc.setName('deadline-tax').setDescription('Set the tax for missing a contract deadline (% of reward)')
         .addNumberOption((o) => o.setName('percent').setDescription('Percent of the reward taxed on a missed deadline').setRequired(true).setMinValue(0).setMaxValue(100)))
@@ -26,8 +26,8 @@ module.exports = {
     const sub = interaction.options.getSubcommand();
 
     if (sub === 'view') {
-      const [defaultDays, taxPercent, tiers] = await Promise.all([
-        getNumberSetting('default_deadline_days'),
+      const [defaultHours, taxPercent, tiers] = await Promise.all([
+        getNumberSetting('default_deadline_hours'),
         getNumberSetting('deadline_tax_percent'),
         getPayrollTiers(),
       ]);
@@ -37,18 +37,18 @@ module.exports = {
       const embed = infoEmbed()
         .setTitle('CivOps Economy Settings')
         .addFields(
-          { name: 'Default Contract Deadline', value: defaultDays > 0 ? `${defaultDays} days` : 'No deadline', inline: true },
+          { name: 'Default Contract Deadline', value: defaultHours > 0 ? `${defaultHours} hours` : 'No deadline', inline: true },
           { name: 'Missed-Deadline Tax', value: `${taxPercent}% of reward`, inline: true },
           { name: 'Weekly Payroll Tiers', value: tierText }
         );
       return interaction.reply({ embeds: [embed], ephemeral: true });
     }
 
-    if (sub === 'deadline-days') {
-      const days = interaction.options.getInteger('days');
-      await setSetting('default_deadline_days', days);
+    if (sub === 'deadline-hours') {
+      const hours = interaction.options.getInteger('hours');
+      await setSetting('default_deadline_hours', hours);
       return interaction.reply({
-        content: `Default contract deadline set to ${days > 0 ? `**${days} days**` : '**no deadline**'}. Applies to contracts without a per-contract override, on their next claim.`,
+        content: `Default contract deadline set to ${hours > 0 ? `**${hours} hours**` : '**no deadline**'}. Applies to contracts without a per-contract override, on their next claim.`,
         ephemeral: true,
       });
     }

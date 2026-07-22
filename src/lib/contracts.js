@@ -6,7 +6,7 @@
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { pool } = require('../db/pool');
 const { infoEmbed, money } = require('./theme');
-const { resolveDeadlineDays } = require('./settings');
+const { resolveDeadlineHours } = require('./settings');
 
 /** Claims that currently occupy a slot on a contract. */
 const ACTIVE_CLAIM_STATUSES = ['claimed', 'submitted', 'approved'];
@@ -181,12 +181,12 @@ async function buildBrowsePage(categoryId, index) {
 
   // Deadline: show the active claim's actual due time for single-org claimed
   // contracts, otherwise the deadline that would apply on claim.
-  const defaultDays = await resolveDeadlineDays(contract.deadline_days);
+  const defaultHours = await resolveDeadlineHours(contract.deadline_hours);
   let deadlineValue;
   if (contract.max_claims === 1 && claims.length > 0 && claims[0].deadline_at) {
     deadlineValue = `Due <t:${Math.floor(new Date(claims[0].deadline_at).getTime() / 1000)}:R>`;
-  } else if (defaultDays > 0) {
-    deadlineValue = `${defaultDays} day${defaultDays === 1 ? '' : 's'} after claiming`;
+  } else if (defaultHours > 0) {
+    deadlineValue = `${defaultHours} hour${defaultHours === 1 ? '' : 's'} after claiming`;
   } else {
     deadlineValue = 'No deadline';
   }

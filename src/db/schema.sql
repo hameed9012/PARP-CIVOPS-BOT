@@ -158,8 +158,8 @@ CREATE TABLE IF NOT EXISTS applications (
 ALTER TABLE orgs ADD COLUMN IF NOT EXISTS employee_count INTEGER DEFAULT 0;
 
 -- Per-contract deadline override. NULL = use the global default setting,
--- 0 = no deadline, > 0 = that many days from claim.
-ALTER TABLE contracts ADD COLUMN IF NOT EXISTS deadline_days INTEGER;
+-- 0 = no deadline, > 0 = that many hours from claim.
+ALTER TABLE contracts ADD COLUMN IF NOT EXISTS deadline_hours INTEGER;
 
 -- When a claim's work is due. NULL = no deadline on this claim.
 ALTER TABLE contract_claims ADD COLUMN IF NOT EXISTS deadline_at TIMESTAMPTZ;
@@ -172,7 +172,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 INSERT INTO app_settings (key, value) VALUES
-  ('default_deadline_days', '10'),
+  ('default_deadline_hours', '12'),
   ('deadline_tax_percent', '25')
 ON CONFLICT (key) DO NOTHING;
 

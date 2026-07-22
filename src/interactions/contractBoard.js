@@ -12,7 +12,7 @@ const {
   buildBrowsePage, getContract, getActiveClaims, recomputeContractStatus,
   refreshBoards, contractLabel,
 } = require('../lib/contracts');
-const { resolveDeadlineDays } = require('../lib/settings');
+const { resolveDeadlineHours } = require('../lib/settings');
 
 module.exports = {
   matches: (interaction) =>
@@ -79,9 +79,9 @@ async function claim(interaction, contractId, categoryId, index) {
   }
 
   // Compute this claim's deadline from the contract's override (or the global
-  // default). 0 days = no deadline.
-  const days = await resolveDeadlineDays(contract.deadline_days);
-  const deadlineAt = days > 0 ? new Date(Date.now() + days * 86400000) : null;
+  // default). 0 hours = no deadline.
+  const hours = await resolveDeadlineHours(contract.deadline_hours);
+  const deadlineAt = hours > 0 ? new Date(Date.now() + hours * 3600000) : null;
 
   await pool.query(
     'INSERT INTO contract_claims (contract_id, org_id, claimed_by, deadline_at) VALUES ($1, $2, $3, $4) ON CONFLICT (contract_id, org_id) DO NOTHING',

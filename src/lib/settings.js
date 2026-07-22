@@ -6,7 +6,7 @@
 const { pool } = require('../db/pool');
 
 const DEFAULTS = {
-  default_deadline_days: '10',
+  default_deadline_hours: '12',
   deadline_tax_percent: '25',
 };
 
@@ -66,13 +66,13 @@ function payrollForEmployees(employeeCount, tiers) {
 
 /**
  * Resolve the deadline for a claim given a contract's per-contract override.
- * Returns a number of days (0 = no deadline).
+ * Returns a number of hours (0 = no deadline).
  */
-async function resolveDeadlineDays(contractDeadlineDays) {
-  if (contractDeadlineDays === null || contractDeadlineDays === undefined) {
-    return await getNumberSetting('default_deadline_days');
+async function resolveDeadlineHours(contractDeadlineHours) {
+  if (contractDeadlineHours === null || contractDeadlineHours === undefined) {
+    return await getNumberSetting('default_deadline_hours');
   }
-  return Number(contractDeadlineDays);
+  return Number(contractDeadlineHours);
 }
 
 module.exports = {
@@ -82,5 +82,5 @@ module.exports = {
   getPayrollTiers,
   setPayrollTier,
   payrollForEmployees,
-  resolveDeadlineDays,
+  resolveDeadlineHours,
 };
