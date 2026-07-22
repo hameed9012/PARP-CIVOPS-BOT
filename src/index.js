@@ -3,6 +3,7 @@ require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
 const { Client, Collection, GatewayIntentBits, MessageFlags } = require('discord.js');
+const { pool } = require('./db/pool');
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
@@ -60,7 +61,17 @@ client.on('interactionCreate', async (interaction) => {
     }
     if (interaction.isAutocomplete()) {
       const command = client.commands.get(interaction.commandName);
-      if (command && command.autocomplete) await command.autocomplete(interaction);
+      if (command && command.autocomplete) {
+        // Autocomplete can't be deferred and has a hard 3s limit. If the query
+        // errors or times out, respond with an empty list so Discord shows
+        // "no options" (type it manually) instead of "Loading options failed".
+        try {
+          await command.autocomplete(interaction);
+        } catch (err) {
+          console.error(`Autocomplete error (${interaction.commandName}):`, err.message);
+          try { if (!interaction.responded) await interaction.respond([]); } catch (_) { /* too late */ }
+        }
+      }
       return;
     }
     if (interaction.isButton() || interaction.isModalSubmit()) {
@@ -87,6 +98,14 @@ client.on('interactionCreate', async (interaction) => {
 
 client.once('clientReady', () => {
   console.log(`Logged in as ${client.user.tag}`);
+  // Keep the Neon database warm. Its free tier suspends after ~5 minutes idle,
+  // and a cold-start query can exceed Discord's 3-second autocomplete limit —
+  // which is why autocomplete showed "Loading options failed" when the DB was
+  // asleep. A cheap ping every 4 minutes keeps it responsive.
+  setInterval(() => {
+    pool.query('SELECT 1').catch((err) => console.error('DB keep-alive failed:', err.message));
+  }, 4 * 60 * 1000);
+
   // Weekly payroll + maintenance cron
   require('./jobs/maintenance').schedule(client);
   // Contract deadline enforcement (every 15 minutes)

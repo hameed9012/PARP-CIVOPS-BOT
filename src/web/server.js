@@ -78,7 +78,13 @@ function start(client) {
   });
 
   const port = Number(process.env.WEBHOOK_PORT || 3001);
-  app.listen(port, () => console.log(`Application webhook listening on port ${port}.`));
+  const server = app.listen(port, () => console.log(`Application webhook listening on port ${port}.`));
+  // Don't let a port conflict (e.g. an old bot instance still running) take the
+  // whole bot down — log it and keep the Discord side alive.
+  server.on('error', (err) => {
+    console.error(`Webhook server could not start on port ${port}: ${err.message}`);
+    console.error('If another bot instance is still running, stop it first. The bot keeps running without the application webhook.');
+  });
 }
 
 module.exports = { start };
