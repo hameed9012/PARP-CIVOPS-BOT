@@ -1,6 +1,4 @@
-// Embed theming — consistent across the whole bot.
-// Neutral blue for info, green for inflows/approvals, red for outflows/rejections,
-// amber for pending states.
+// Blue = info, green = inflow/approval, red = outflow/rejection, amber = pending.
 const { EmbedBuilder } = require('discord.js');
 
 const COLORS = {
@@ -22,7 +20,7 @@ const successEmbed = () => baseEmbed(COLORS.success);
 const dangerEmbed = () => baseEmbed(COLORS.danger);
 const pendingEmbed = () => baseEmbed(COLORS.pending);
 
-/** Format a decimal/number as $X,XXX.XX (drops cents when whole). */
+// $X,XXX.XX, dropping the cents when the amount is whole.
 function money(value) {
   const n = Number(value);
   const opts = Number.isInteger(n)
@@ -31,7 +29,6 @@ function money(value) {
   return '$' + n.toLocaleString('en-US', opts);
 }
 
-/** Status → colored dot badge, used everywhere a status is listed. */
 const STATUS_BADGES = {
   pending: '🟡',
   approved: '🟢',
@@ -49,7 +46,6 @@ const STATUS_BADGES = {
 };
 const badge = (status) => STATUS_BADGES[status] || '⚪';
 
-/** Thin divider line for embed descriptions. */
 const DIVIDER = '─'.repeat(28);
 
 module.exports = { COLORS, infoEmbed, successEmbed, dangerEmbed, pendingEmbed, money, badge, DIVIDER };

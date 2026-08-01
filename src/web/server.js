@@ -1,6 +1,5 @@
-// Lightweight HTTP server for the Google Forms application webhook.
-// A Google Apps Script trigger POSTs each form submission here as JSON:
-//   { secret: '...', answers: { '<question title>': '<answer>', ... } }
+// HTTP endpoint for the Google Forms application webhook. A Google Apps Script
+// trigger POSTs each submission as { secret, answers: { '<title>': '<answer>' } }.
 //
 // TODO: WEBSITE API HOOK — this express app is where future website API
 // routes (org balances, contract board, ledger, application status) would
@@ -11,7 +10,7 @@ const { pool } = require('../db/pool');
 const { pendingEmbed } = require('../lib/theme');
 const { postApplications } = require('../lib/channels');
 
-// Case-insensitive, fuzzy lookup of a form answer by keywords.
+// Match a form answer by keywords, ignoring case and exact wording.
 function pickAnswer(answers, ...keywords) {
   const entries = Object.entries(answers || {});
   for (const [title, value] of entries) {
@@ -79,8 +78,7 @@ function start(client) {
 
   const port = Number(process.env.WEBHOOK_PORT || 3001);
   const server = app.listen(port, () => console.log(`Application webhook listening on port ${port}.`));
-  // Don't let a port conflict (e.g. an old bot instance still running) take the
-  // whole bot down — log it and keep the Discord side alive.
+  // A port conflict shouldn't take the whole bot down.
   server.on('error', (err) => {
     console.error(`Webhook server could not start on port ${port}: ${err.message}`);
     console.error('If another bot instance is still running, stop it first. The bot keeps running without the application webhook.');

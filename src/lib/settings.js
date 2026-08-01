@@ -1,5 +1,5 @@
-// Tunable economy settings and payroll tiers, all DB-backed so HiCom can
-// change them live via commands without a redeploy.
+// Tunable economy settings and payroll tiers, DB-backed so HiCom can change
+// them live without a redeploy.
 //
 // TODO: WEBSITE API HOOK — a future admin website would read/write these same
 // settings and tiers.
@@ -10,18 +10,15 @@ const DEFAULTS = {
   deadline_tax_percent: '25',
 };
 
-/** Read a setting as a string, falling back to the built-in default. */
 async function getSetting(key) {
   const { rows } = await pool.query('SELECT value FROM app_settings WHERE key = $1', [key]);
   return rows[0] ? rows[0].value : (DEFAULTS[key] ?? null);
 }
 
-/** Read a setting as a number. */
 async function getNumberSetting(key) {
   return Number(await getSetting(key));
 }
 
-/** Upsert a setting. */
 async function setSetting(key, value) {
   await pool.query(
     `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, NOW())
@@ -30,7 +27,6 @@ async function setSetting(key, value) {
   );
 }
 
-/** All payroll tiers, ordered by threshold ascending. */
 async function getPayrollTiers() {
   const { rows } = await pool.query(
     'SELECT min_employees, weekly_amount FROM payroll_tiers ORDER BY min_employees ASC'
@@ -38,7 +34,7 @@ async function getPayrollTiers() {
   return rows.map((r) => ({ minEmployees: r.min_employees, weeklyAmount: Number(r.weekly_amount) }));
 }
 
-/** Add or update a tier. Amount of 0 removes it. */
+// Amount of 0 removes the tier.
 async function setPayrollTier(minEmployees, weeklyAmount) {
   if (weeklyAmount <= 0) {
     await pool.query('DELETE FROM payroll_tiers WHERE min_employees = $1', [minEmployees]);
@@ -51,11 +47,7 @@ async function setPayrollTier(minEmployees, weeklyAmount) {
   );
 }
 
-/**
- * The weekly payroll an org with `employeeCount` employees earns:
- * the amount of the highest tier whose threshold it meets, or 0 if below
- * every tier.
- */
+// Highest tier the headcount qualifies for, or 0 if below them all.
 function payrollForEmployees(employeeCount, tiers) {
   let amount = 0;
   for (const tier of tiers) {
@@ -64,10 +56,8 @@ function payrollForEmployees(employeeCount, tiers) {
   return amount;
 }
 
-/**
- * Resolve the deadline for a claim given a contract's per-contract override.
- * Returns a number of hours (0 = no deadline).
- */
+// A contract's own override wins; otherwise fall back to the global default.
+// Returns hours, where 0 means no deadline.
 async function resolveDeadlineHours(contractDeadlineHours) {
   if (contractDeadlineHours === null || contractDeadlineHours === undefined) {
     return await getNumberSetting('default_deadline_hours');

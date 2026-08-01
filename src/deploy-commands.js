@@ -1,4 +1,3 @@
-// Registers all slash commands against the configured guild.
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');

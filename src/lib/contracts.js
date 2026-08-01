@@ -1,5 +1,5 @@
-// Shared contract-board logic: fetching, status math, the persistent board
-// embed, and the ephemeral category browse pages.
+// Contract-board logic: fetching, status math, the persistent board embed,
+// and the ephemeral category browse pages.
 //
 // TODO: WEBSITE API HOOK — the future website's public contract board would
 // read via these same queries (open contracts per category, claim status).
@@ -8,7 +8,7 @@ const { pool } = require('../db/pool');
 const { infoEmbed, money } = require('./theme');
 const { resolveDeadlineHours } = require('./settings');
 
-/** Claims that currently occupy a slot on a contract. */
+// Statuses that occupy one of a contract's claim slots.
 const ACTIVE_CLAIM_STATUSES = ['claimed', 'submitted', 'approved'];
 
 async function getCategories() {
@@ -38,7 +38,6 @@ async function getActiveClaims(contractId) {
   return rows;
 }
 
-/** Recompute a contract's status from its claims. */
 async function recomputeContractStatus(contractId) {
   const contract = await getContract(contractId);
   if (!contract || contract.status === 'removed') return contract;
@@ -56,7 +55,6 @@ async function recomputeContractStatus(contractId) {
   return contract;
 }
 
-/** Contracts visible on the board for a category (not approved/removed). */
 async function getBoardContracts(categoryId) {
   const { rows } = await pool.query(
     `SELECT * FROM contracts
@@ -67,7 +65,6 @@ async function getBoardContracts(categoryId) {
   return rows;
 }
 
-/** Next sequential contract number within a category. */
 async function nextContractNumber(categoryId) {
   const { rows: [{ next }] } = await pool.query(
     'SELECT COALESCE(MAX(number), 0) + 1 AS next FROM contracts WHERE category_id = $1',
@@ -78,7 +75,7 @@ async function nextContractNumber(categoryId) {
 
 const pad = (n) => String(n).padStart(2, '0');
 
-/** Build the persistent board embed + one button per category. */
+// The persistent board embed plus one button per category.
 async function buildBoardMessage() {
   const categories = await getCategories();
   const counts = {};
@@ -128,10 +125,8 @@ async function buildBoardMessage() {
   return { embeds: [embed], components: rows };
 }
 
-/**
- * Refresh every posted board message (after claims, approvals, catalog edits).
- * Fail-soft per message — a deleted board message just gets dropped.
- */
+// Re-render every posted board message after the board changes. A board whose
+// message was deleted just gets dropped.
 async function refreshBoards(client) {
   const { rows: boards } = await pool.query('SELECT * FROM board_messages');
   if (boards.length === 0) return;
@@ -145,17 +140,14 @@ async function refreshBoards(client) {
     } catch (err) {
       console.error(`Board refresh failed for channel ${board.channel_id}:`, err.message);
       if (err.code === 10008) {
-        // message deleted — forget it
         await pool.query('DELETE FROM board_messages WHERE id = $1', [board.id]);
       }
     }
   }
 }
 
-/**
- * Build one page of the ephemeral category browse: a single contract with
- * navigation and (when claimable) a Claim button. `index` is 0-based.
- */
+// One page of the category browse: a single contract with nav arrows and,
+// when there's a slot free, a Claim button. index is 0-based.
 async function buildBrowsePage(categoryId, index) {
   const { rows: [category] } = await pool.query('SELECT * FROM contract_categories WHERE id = $1', [categoryId]);
   const contracts = await getBoardContracts(categoryId);
@@ -179,8 +171,8 @@ async function buildBrowsePage(categoryId, index) {
         ? `Claimed by **${claims[0].org_name}** <t:${Math.floor(new Date(claims[0].claimed_at).getTime() / 1000)}:R>${claims[0].status === 'submitted' ? ' — completion under review' : ''}`
         : 'Open';
 
-  // Deadline: show the active claim's actual due time for single-org claimed
-  // contracts, otherwise the deadline that would apply on claim.
+  // Show the active claim's real due time when one exists, else what would
+  // apply on claim.
   const defaultHours = await resolveDeadlineHours(contract.deadline_hours);
   let deadlineValue;
   if (contract.max_claims === 1 && claims.length > 0 && claims[0].deadline_at) {
@@ -222,7 +214,6 @@ async function buildBrowsePage(categoryId, index) {
   return { embeds: [embed], components: [nav] };
 }
 
-/** "Utility Contract #04" style label. */
 function contractLabel(contract) {
   return `${contract.category_name} Contract #${pad(contract.number)} — ${contract.contract_type}`;
 }

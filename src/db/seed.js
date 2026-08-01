@@ -1,5 +1,3 @@
-// Seeds contract categories, example contracts, and example shop items.
-// Safe to re-run: skips anything that already exists.
 require('dotenv').config();
 const { pool } = require('./pool');
 

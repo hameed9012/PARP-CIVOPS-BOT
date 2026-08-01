@@ -1,8 +1,5 @@
-// Weekly maintenance: every active org is charged its weekly_maintenance.
-// Orgs that can't cover the full amount are deducted down to $0 — balances
-// never go negative. The same run marks the start of a new activity week
-// (activity submissions key on week_of, so the reset is implicit — a new
-// week means a new week_of value and fresh claims are allowed).
+// Weekly maintenance: charge every active org its fee. Orgs that can't cover it
+// are deducted down to $0 and never below.
 const cron = require('node-cron');
 const { pool } = require('../db/pool');
 const { applyTransaction } = require('../lib/ledger');
@@ -10,10 +7,7 @@ const { infoEmbed, money } = require('../lib/theme');
 const { postOrgLog } = require('../lib/channels');
 const { runPayroll } = require('./payroll');
 
-/**
- * Run one maintenance cycle. Returns a summary object.
- * @param {string} triggeredBy 'cron' or a Discord user ID for manual runs
- */
+// triggeredBy is 'cron' or the Discord user ID for a manual run.
 async function runMaintenance(client, triggeredBy = 'cron') {
   const { rows: orgs } = await pool.query(
     'SELECT * FROM orgs WHERE is_active = TRUE AND weekly_maintenance > 0 ORDER BY name'
@@ -70,7 +64,6 @@ async function runMaintenance(client, triggeredBy = 'cron') {
   return { processed, totalDeducted, shortfalls, embed };
 }
 
-/** Preview the next run without moving money. */
 async function previewMaintenance() {
   const { rows: orgs } = await pool.query(
     'SELECT name, balance, weekly_maintenance FROM orgs WHERE is_active = TRUE AND weekly_maintenance > 0 ORDER BY name'
@@ -88,15 +81,13 @@ async function previewMaintenance() {
   });
 }
 
-/** Schedule the weekly cron from MAINTENANCE_DAY / MAINTENANCE_HOUR (UTC). */
 function schedule(client) {
   const day = Number(process.env.MAINTENANCE_DAY ?? 1);
   const hour = Number(process.env.MAINTENANCE_HOUR ?? 9);
   const expression = `0 ${hour} * * ${day}`;
   cron.schedule(expression, async () => {
     try {
-      // Pay payroll in first so the check can help cover the maintenance fee,
-      // then charge maintenance.
+      // Payroll first so the check can help cover the fee, then charge it.
       const pay = await runPayroll(client, 'cron');
       console.log(`Payroll run complete: ${pay.paid} orgs, ${pay.totalPaid} paid.`);
       const result = await runMaintenance(client, 'cron');

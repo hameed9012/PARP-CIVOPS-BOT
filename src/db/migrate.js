@@ -1,4 +1,3 @@
-// Applies src/db/schema.sql to the database. Idempotent.
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');

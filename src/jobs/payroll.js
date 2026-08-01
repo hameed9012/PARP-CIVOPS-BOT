@@ -1,17 +1,11 @@
-// Weekly payroll: every active org earns a check based on its employee count,
-// paid in before maintenance is charged out (so the check can help cover the
-// fee). Tiers are configurable via /settings payroll-tier. Orgs below the
-// lowest tier earn nothing.
+// Weekly payroll: every active org earns a check sized to its employee count.
+// Tiers come from /settings payroll-tier; orgs below the lowest tier earn nothing.
 const { pool } = require('../db/pool');
 const { applyTransaction } = require('../lib/ledger');
 const { infoEmbed, money } = require('../lib/theme');
 const { postOrgLog } = require('../lib/channels');
 const { getPayrollTiers, payrollForEmployees } = require('../lib/settings');
 
-/**
- * Run one payroll cycle. Returns a summary object.
- * @param {string} triggeredBy 'cron' or a Discord user ID for manual runs
- */
 async function runPayroll(client, triggeredBy = 'cron') {
   const tiers = await getPayrollTiers();
   const { rows: orgs } = await pool.query(
@@ -65,7 +59,6 @@ async function runPayroll(client, triggeredBy = 'cron') {
   return { paid, totalPaid, lines, embed };
 }
 
-/** Preview the next payroll run without moving money. */
 async function previewPayroll() {
   const tiers = await getPayrollTiers();
   const { rows: orgs } = await pool.query(

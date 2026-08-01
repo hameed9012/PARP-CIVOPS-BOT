@@ -1,7 +1,5 @@
-// The single money-movement primitive. Every dollar that moves goes through
-// applyTransaction so a balance change and its ledger row are always atomic.
-// Balances never go negative — enforced here at the application layer,
-// in addition to the DB CHECK constraint.
+// Every dollar that moves goes through applyTransaction so the balance change
+// and its ledger row stay atomic, and balances can never go negative.
 //
 // TODO: WEBSITE API HOOK — a future website API would call this same module
 // (or read the transactions table) rather than reimplementing ledger logic.
@@ -16,21 +14,9 @@ class InsufficientFundsError extends Error {
   }
 }
 
-/**
- * Apply a single inflow/outflow to an org inside a DB transaction.
- * Returns { transaction, balanceAfter }.
- *
- * @param {object} opts
- * @param {string} opts.orgId
- * @param {'contract'|'activity'|'purchase'|'maintenance'|'manual'|'transfer'} opts.type
- * @param {'inflow'|'outflow'} opts.direction
- * @param {number} opts.amount        positive dollars
- * @param {string} opts.description
- * @param {string} [opts.referenceId] related contract/purchase/submission id
- * @param {string} [opts.processedBy] Discord user ID of the approver
- * @param {object} [opts.client]      existing pg client (to compose into a larger transaction)
- * @param {boolean} [opts.allowPartial] maintenance mode: deduct what's available, floor at 0
- */
+// Apply one inflow/outflow to an org. Pass opts.client to run inside a caller's
+// transaction (e.g. a transfer's two legs); allowPartial deducts what's there
+// and floors at 0 for maintenance. Returns { transaction, balanceAfter }.
 async function applyTransaction(opts) {
   const run = async (client) => {
     const { rows: [org] } = await client.query(

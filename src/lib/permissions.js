@@ -1,7 +1,5 @@
-// Permission tier middleware. Role IDs come from .env — never hardcoded.
-// Tiers are cumulative: HiCom passes every check, Supervisor passes
-// supervisor-and-below, and so on.
-
+// Tiers are cumulative — HiCom passes every check, Supervisor passes its own
+// level and below, etc. Role IDs come from .env.
 const TIER_ROLES = {
   hicom: [
     'ROLE_CIVILIAN_DIRECTOR',
@@ -30,10 +28,8 @@ const isLeadership = (m) => isSupervisor(m) || memberHasTier(m, 'leadership');
 const isMember = (m) => isLeadership(m) || memberHasTier(m, 'member');
 const isHelper = (m) => isMember(m) || memberHasTier(m, 'helper');
 
-/**
- * Gate an interaction to a minimum tier. Replies ephemerally and returns false
- * if the user doesn't qualify; returns true otherwise.
- */
+// Returns true if the member qualifies; otherwise replies with a denial and
+// returns false so the caller can bail.
 async function requireTier(interaction, tier) {
   const checks = {
     hicom: isHiCom,

@@ -1,20 +1,12 @@
-// Reusable button pagination for embeds. Pages are prebuilt EmbedBuilders;
-// the paginator owns Previous/Next buttons scoped to the invoking user.
+// Button pagination for embeds. Prev/Next are scoped to the invoking user.
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, ComponentType } = require('discord.js');
 
-/**
- * Reply to an interaction with a paginated set of embeds.
- * @param {import('discord.js').RepliableInteraction} interaction
- * @param {import('discord.js').EmbedBuilder[]} pages
- * @param {{ephemeral?: boolean}} [opts]
- */
 async function paginate(interaction, pages, opts = {}) {
   const ephemeral = opts.ephemeral !== false;
   if (pages.length === 0) return;
   const withPageFooter = (embed, i) =>
     embed.setFooter({ text: `CivOps — Civilian Operations • Page ${i + 1}/${pages.length}` });
 
-  // Send into the deferred reply when one exists, otherwise reply fresh.
   const send = (payload) => {
     if (interaction.deferred && !interaction.replied) return interaction.editReply(payload);
     if (interaction.replied) return interaction.followUp(payload);
@@ -53,11 +45,10 @@ async function paginate(interaction, pages, opts = {}) {
   collector.on('end', async () => {
     try {
       await message.edit({ components: [] });
-    } catch (_) { /* message may be gone */ }
+    } catch (_) {}
   });
 }
 
-/** Split an array into chunks of `size`. */
 function chunk(arr, size) {
   const out = [];
   for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));

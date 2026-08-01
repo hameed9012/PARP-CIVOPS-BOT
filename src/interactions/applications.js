@@ -1,7 +1,7 @@
-// Accept/Deny buttons on application embeds. Either button opens a modal for
-// a short note; submitting the modal finalizes the decision.
-//   Buttons: app_accept:<applicationId> / app_deny:<applicationId>
-//   Modals:  app_modal:accept:<applicationId> / app_modal:deny:<applicationId>
+// Accept/Deny buttons on application embeds. The button opens a modal for a
+// note; submitting it finalizes the decision.
+//   Buttons: app_accept:<id> / app_deny:<id>
+//   Modals:  app_modal:accept:<id> / app_modal:deny:<id>
 const {
   ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags,
 } = require('discord.js');
@@ -39,7 +39,6 @@ module.exports = {
       return interaction.showModal(modal);
     }
 
-    // Modal submit
     const [, decision, applicationId] = interaction.customId.split(':');
     const note = interaction.fields.getTextInputValue('note') || '';
     await interaction.deferReply({ ephemeral: true });
@@ -50,17 +49,16 @@ module.exports = {
       return interaction.editReply(`This application has already been ${application.status}.`);
     }
 
-    // Resolve the applicant's Discord account from the username they gave.
+    // Match the applicant's Discord account from the username they gave.
     let applicantId = null;
     const username = application.leader_discord.replace(/^@/, '').trim();
     try {
       const matches = await interaction.guild.members.fetch({ query: username, limit: 5 });
       const exact = matches.find((m) => m.user.username.toLowerCase() === username.toLowerCase());
       applicantId = (exact || matches.first())?.id || null;
-    } catch (_) { /* leave null */ }
+    } catch (_) {}
 
     if (decision === 'accept') {
-      // Auto-create the org account (same path as /org create).
       const { rows: [existing] } = await pool.query('SELECT id FROM orgs WHERE LOWER(name) = LOWER($1)', [application.org_name]);
       if (existing) {
         return interaction.editReply(`An organization named **${application.org_name}** already exists — resolve the name conflict, then accept again.`);
@@ -109,7 +107,6 @@ module.exports = {
       );
     }
 
-    // Deny
     await pool.query(
       `UPDATE applications SET status = 'rejected', reviewed_by = $1, review_note = $2, reviewed_at = NOW() WHERE id = $3`,
       [interaction.user.id, note, applicationId]
@@ -136,7 +133,7 @@ module.exports = {
   },
 };
 
-// Replace the Accept/Deny row with a single disabled status button.
+// Swap the Accept/Deny row for a single disabled status button.
 async function disableButtons(interaction, label) {
   try {
     const { ButtonBuilder, ButtonStyle, ActionRowBuilder: Row } = require('discord.js');
@@ -147,5 +144,5 @@ async function disableButtons(interaction, label) {
         ),
       ],
     });
-  } catch (_) { /* message may be gone */ }
+  } catch (_) {}
 }

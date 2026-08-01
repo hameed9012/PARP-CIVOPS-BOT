@@ -1,7 +1,5 @@
-// Helpers for posting to the designated log/queue channels and DMing users.
-// Channel IDs come from .env; every send is fail-soft so a misconfigured
-// channel never crashes a command.
-
+// Posting to log/queue channels and DMing users. Every send is fail-soft so a
+// missing or misconfigured channel can't crash a command.
 async function postToChannel(client, envKey, payload) {
   const channelId = process.env[envKey];
   if (!channelId) return null;
@@ -24,7 +22,7 @@ const postFulfillmentQueue = (client, payload) => postToChannel(client, 'CHANNEL
 const postApplications = (client, payload) => postToChannel(client, 'CHANNEL_APPLICATIONS', payload);
 const postAnnouncements = (client, payload) => postToChannel(client, 'CHANNEL_ANNOUNCEMENTS', payload);
 
-/** DM a user by ID. Fail-soft — returns false if DMs are closed. */
+// Returns false if the user has DMs closed.
 async function dmUser(client, userId, payload) {
   if (!userId) return false;
   try {

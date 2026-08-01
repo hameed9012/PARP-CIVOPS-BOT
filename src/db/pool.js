@@ -1,20 +1,13 @@
-// Single shared PostgreSQL pool. All queries in the codebase go through this,
-// always with parameterized SQL — never raw string interpolation.
 const { Pool } = require('pg');
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  // Neon requires SSL; local dev databases usually don't support it.
   ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('localhost')
     ? false
     : { rejectUnauthorized: false },
 });
 
-/**
- * Run `fn(client)` inside a transaction. Commits on success, rolls back on error.
- * Every money movement in the bot uses this so a balance change and its
- * transactions-row are atomic.
- */
+// Run fn(client) inside a transaction — commit on success, roll back on throw.
 async function withTransaction(fn) {
   const client = await pool.connect();
   try {

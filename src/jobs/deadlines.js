@@ -1,9 +1,6 @@
-// Contract deadline enforcement. Runs on an interval; any claim whose deadline
-// has passed while still unfulfilled (claimed, never submitted) is expired:
-// the org is taxed a percentage of the contract's reward, the claim is
-// released back to the board, and the org leader is notified. A claim that has
-// been submitted at least once is left alone — the org engaged, so review, not
-// the clock, decides it.
+// Deadline enforcement. A claim that passed its deadline while still unfulfilled
+// (claimed, never submitted) gets taxed, released back to the board, and the
+// leader is DMed. Anything already submitted is left for review, not the clock.
 const cron = require('node-cron');
 const { pool } = require('../db/pool');
 const { applyTransaction } = require('../lib/ledger');
@@ -12,7 +9,6 @@ const { postContractLog, dmUser } = require('../lib/channels');
 const { getNumberSetting } = require('../lib/settings');
 const { recomputeContractStatus, refreshBoards, pad } = require('../lib/contracts');
 
-/** Check for and process any expired claims. Returns the number expired. */
 async function checkDeadlines(client) {
   const { rows: expired } = await pool.query(
     `SELECT cc.id, cc.org_id, cc.deadline_at, o.name AS org_name, o.leader_discord_id,
@@ -47,8 +43,8 @@ async function checkDeadlines(client) {
       });
     }
 
-    // Release the claim (status 'expired' keeps it for audit; the slot frees
-    // because active-claim queries exclude 'expired').
+    // 'expired' keeps the row for audit; the slot frees because active-claim
+    // queries exclude it.
     await pool.query(
       `UPDATE contract_claims SET status = 'expired', reviewed_at = NOW() WHERE id = $1`,
       [claim.id]
@@ -77,7 +73,6 @@ async function checkDeadlines(client) {
   return expired.length;
 }
 
-/** Schedule the deadline check every 15 minutes. */
 function schedule(client) {
   cron.schedule('*/15 * * * *', async () => {
     try {

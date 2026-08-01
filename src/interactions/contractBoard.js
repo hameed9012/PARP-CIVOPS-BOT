@@ -1,7 +1,7 @@
-// Handles the contract board's buttons:
-//   cboard_cat:<categoryId>          — open ephemeral category browse
-//   cbrowse:<categoryId>:<index>     — navigate the browse
-//   cclaim:<contractId>:<catId>:<ix> — claim a contract
+// Contract board buttons:
+//   cboard_cat:<categoryId>          open the category browse
+//   cbrowse:<categoryId>:<index>     page through it
+//   cclaim:<contractId>:<catId>:<ix> claim a contract
 const { MessageFlags } = require('discord.js');
 const { pool } = require('../db/pool');
 const { isLeadership, isMember, isHelper } = require('../lib/permissions');
@@ -24,8 +24,7 @@ module.exports = {
   async execute(interaction) {
     const [action, ...args] = interaction.customId.split(':');
 
-    // Acknowledge within Discord's 3-second window before touching the DB —
-    // the first query can be slow while the Neon database wakes from idle.
+    // Ack before touching the DB so a cold query can't blow the 3s window.
     if (action === 'cboard_cat') {
       if (!isHelper(interaction.member)) {
         return interaction.reply({ content: 'The contract board is available to CivOps organization members and staff.', flags: MessageFlags.Ephemeral });
@@ -55,8 +54,7 @@ async function claim(interaction, contractId, categoryId, index) {
     });
   }
 
-  // Acknowledge now — the claim flow runs several queries, DMs, and a board
-  // refresh, which can exceed the 3-second interaction window.
+  // The claim flow runs several queries, DMs, and a board refresh — ack first.
   await interaction.deferUpdate();
   const fail = (content) => interaction.followUp({ content, flags: MessageFlags.Ephemeral });
 
@@ -78,8 +76,7 @@ async function claim(interaction, contractId, categoryId, index) {
     return fail('This contract has reached its claim limit.');
   }
 
-  // Compute this claim's deadline from the contract's override (or the global
-  // default). 0 hours = no deadline.
+  // Contract override wins, else the global default. 0 hours = no deadline.
   const hours = await resolveDeadlineHours(contract.deadline_hours);
   const deadlineAt = hours > 0 ? new Date(Date.now() + hours * 3600000) : null;
 
@@ -110,7 +107,7 @@ async function claim(interaction, contractId, categoryId, index) {
   });
   await refreshBoards(interaction.client);
 
-  // Refresh the browse the user is looking at so the claim shows immediately.
+  // Re-render the open browse so the claim shows right away.
   const page = await buildBrowsePage(categoryId, index);
   await interaction.editReply(page);
   await interaction.followUp({
